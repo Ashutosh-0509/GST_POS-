@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
-import { Home, FileText, Settings, Plus, Users, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, Menu, Heart, Banknote } from 'lucide-react';
-import { getAllProfilesWithHidden, saveProfile, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, hideCompaniesAgain, isOpenedHidden, DATA_SAVED_EVENT } from './store';
+import { Home, FileText, Settings, Plus, Users, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, Menu, Heart, Banknote, Columns3 } from 'lucide-react';
+import { getAllProfilesWithHidden, saveProfile, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, hideCompaniesAgain, isOpenedHidden, getReportingPeriod, setReportingPeriod, REPORTING_PERIOD_CHANGED_EVENT, getClassicLayout, setClassicLayout, CLASSIC_LAYOUT_CHANGED_EVENT, DATA_SAVED_EVENT } from './store';
 import { isModuleEnabled, localToday, DOCS_URL, trackedStock } from './utils';
 import { orderedMenu } from './utils/businessTypes';
 import SidebarMenu, { NavDot } from './components/SidebarMenu';
@@ -46,6 +46,8 @@ const GSTReturns = lazy(() => import('./components/GSTReturns'));
 const IncomeTax = lazy(() => import('./components/IncomeTax'));
 const PurchaseBills = lazy(() => import('./components/PurchaseBills'));
 const SupportView = lazy(() => import('./components/SupportView'));
+const AccountingVouchers = lazy(() => import('./components/AccountingVouchers'));
+const PosQuickSale = lazy(() => import('./components/PosQuickSale'));
 import StarBanner from './components/StarBanner';
 import AppFooter from './components/AppFooter';
 import OfflineModeButton from './components/OfflineModeButton';
@@ -56,6 +58,10 @@ import HelpButton from './components/HelpButton';
 import ActionsMenu from './components/ActionsMenu';
 import { lockNow } from './utils/appLock';
 import { PageBarSlots, fitPageBar } from './components/pageBarSlots';
+import { matchShortcut } from './utils/shortcuts';
+import ShortcutPanel from './components/ShortcutPanel';
+import ReportingPeriodModal from './components/ReportingPeriodModal';
+import { CategoryManagerModal, StockEnquiryModal } from './components/InventoryQuickModals';
 
 const openDocs = () => window.open(DOCS_URL, '_blank', 'noopener,noreferrer');
 
@@ -305,6 +311,33 @@ function App() {
   // time it opens.
   const [showPalette, setShowPalette] = useState(false);
   const [showShortcutsHelp, setShowShortcutsHelp] = useState(false);
+  const [showPeriodModal, setShowPeriodModal] = useState(false);
+  const [showCategoriesModal, setShowCategoriesModal] = useState(false);
+  const [showStockEnquiryModal, setShowStockEnquiryModal] = useState(false);
+  const [voucherTab, setVoucherTab] = useState('contra');
+  const [reportingPeriod, setReportingPeriodState] = useState(() => getReportingPeriod());
+  const [classicLayout, setClassicLayoutState] = useState(() => getClassicLayout());
+
+  useEffect(() => {
+    const onPeriod = (e) => setReportingPeriodState(e.detail || getReportingPeriod());
+    const onLayout = (e) => setClassicLayoutState(typeof e.detail === 'boolean' ? e.detail : getClassicLayout());
+    window.addEventListener(REPORTING_PERIOD_CHANGED_EVENT, onPeriod);
+    window.addEventListener(CLASSIC_LAYOUT_CHANGED_EVENT, onLayout);
+    return () => {
+      window.removeEventListener(REPORTING_PERIOD_CHANGED_EVENT, onPeriod);
+      window.removeEventListener(CLASSIC_LAYOUT_CHANGED_EVENT, onLayout);
+    };
+  }, []);
+
+  const handleChangePeriod = (next) => {
+    const saved = setReportingPeriod(next);
+    setReportingPeriodState(saved);
+  };
+
+  const toggleClassicLayout = () => {
+    const next = setClassicLayout(!classicLayout);
+    setClassicLayoutState(next);
+  };
 
   // v1.10.69 - see runUpdateNow() in store.js for why this is no longer a link.
   const [updating, setUpdating] = useState(false);
@@ -722,32 +755,60 @@ function App() {
     ),
   })[id]);
 
-  // Global keyboard shortcuts. Lives down here for the same TDZ reason —
-  // the handler closes over `handleNewInvoice` which is declared above only.
+  // Append Classic 3-pane layout toggle to topActions
+  const layoutToggleBtn = (
+    <button key="classic-layout" type="button" className="topbar-btn" onClick={toggleClassicLayout}
+      title={classicLayout ? 'Switch to Modern layout' : 'Switch to Classic 3-pane layout'}
+      aria-label="Toggle Classic 3-pane layout" aria-pressed={classicLayout}>
+      <Columns3 size={18} />
+    </button>
+  );
+
+  // Unified shortcut action router (Book Keeper muscle memory + existing shortcuts).
+  const handleShortcutAction = (actionId) => {
+    switch (actionId) {
+      case 'command-palette': setShowPalette(p => !p); break;
+      case 'shortcuts-help': setShowShortcutsHelp(s => !s); break;
+      case 'lock-app': getLockStatus().then((st) => { if (st?.enabled) lockNow(); }).catch(() => {}); break;
+      case 'switch-company': setShowProfileMenu(v => !v); break;
+      case 'reporting-period': setShowPeriodModal(true); break;
+      case 'sale': handleNewInvoice('tax-invoice'); break;
+      case 'estimate': handleNewInvoice('quotation'); break;
+      case 'credit-note': handleNewInvoice('credit-note'); break;
+      case 'expense': setCurrentView('expenses'); break;
+      case 'receipt': setCurrentView('receipts'); break;
+      case 'purchase': setCurrentView('purchases'); break;
+      case 'purchase-order': setCurrentView('purchases'); break;
+      case 'debit-note': setCurrentView('purchases'); break;
+      case 'all-transactions': setCurrentView('reports'); break;
+      case 'categories': setShowCategoriesModal(true); break;
+      case 'stock-enquiry': setShowStockEnquiryModal(true); break;
+      case 'contra':
+      case 'journal':
+      case 'income':
+      case 'payment':
+        setVoucherTab(actionId);
+        setCurrentView('vouchers');
+        break;
+      case 'pos':
+        setCurrentView('pos');
+        break;
+      default: break;
+    }
+  };
+  const shortcutActionRef = useRef(handleShortcutAction);
+  shortcutActionRef.current = handleShortcutAction;
+
+  // Global keyboard shortcuts (Ctrl+K, Ctrl+/, F4-F9, Alt+F1..F9, Alt+E/I/T/M/S).
   useEffect(() => {
     const onKey = (e) => {
-      const mod = e.ctrlKey || e.metaKey;
-      if (!mod) return;
-      const tag = (e.target?.tagName || '').toLowerCase();
-      const editable = tag === 'input' || tag === 'textarea' || e.target?.isContentEditable;
-      if (e.key === 'k' || e.key === 'K') {
-        e.preventDefault();
-        setShowPalette(p => !p);
-      } else if (e.key === '/') {
-        e.preventDefault();
-        setShowShortcutsHelp(s => !s);
-      } else if ((e.key === 'l' || e.key === 'L') && e.shiftKey) {
-        // v1.10.80 (#98) - lock now; does nothing when no PIN is set.
-        e.preventDefault();
-        getLockStatus().then((st) => { if (st?.enabled) lockNow(); }).catch(() => {});
-      } else if ((e.key === 'n' || e.key === 'N') && !editable) {
-        e.preventDefault();
-        handleNewInvoice();
-      }
+      const action = matchShortcut(e);
+      if (!action) return;
+      e.preventDefault();
+      shortcutActionRef.current(action);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // v1.9.4 — Accessibility hooks (v1.10.4/1.10.6 updated):
@@ -876,7 +937,7 @@ function App() {
   }
 
   return (
-    <div className={`app-layout${sidebarAutoHide ? ' sidebar-autohide' : ''}`}>
+    <div className={`app-layout${sidebarAutoHide ? ' sidebar-autohide' : ''}${classicLayout ? ' app-classic' : ''}`}>
       {/* v1.10.86 - "What's new" slides, once after an update (never during the
           first-run welcome, which renders above instead of this layout). */}
       <WhatsNewAfterUpdate blocked={showWelcome} />
@@ -1047,7 +1108,7 @@ function App() {
           <div className="page-bar-title" ref={setBarTitleEl} />
           {searchBox}
           <div className="page-bar-actions" ref={setBarActionsEl} />
-          <div className="topbar-global">{topActions}</div>
+          <div className="topbar-global">{topActions}{layoutToggleBtn}</div>
         </div>
         <PageBarSlots.Provider value={barSlots}>
         {/* v1.10.83 - a screen that throws shows "ran into a problem" here
@@ -1110,12 +1171,44 @@ function App() {
         {currentView === 'support' && (
           <SupportView />
         )}
+        {currentView === 'vouchers' && (
+          <AccountingVouchers key={businessKey} initialTab={voucherTab} />
+        )}
+        {currentView === 'pos' && (
+          <PosQuickSale key={businessKey} onOpenInvoice={() => handleNewInvoice('tax-invoice')} />
+        )}
         </Suspense>
         {/* Version + DiceCodes line: Dashboard only, so it never takes space on working screens. */}
         {currentView === 'dashboard' && <AppFooter onOpenSupport={() => setCurrentView('support')} />}
         </ErrorBoundary>
         </PageBarSlots.Provider>
       </div>
+
+      {classicLayout && (
+        <ShortcutPanel
+          period={reportingPeriod}
+          onChangePeriod={handleChangePeriod}
+          onAction={handleShortcutAction}
+          onOpenPeriodModal={() => setShowPeriodModal(true)}
+        />
+      )}
+
+      {showPeriodModal && (
+        <ReportingPeriodModal
+          period={reportingPeriod}
+          onApply={handleChangePeriod}
+          onClose={() => setShowPeriodModal(false)}
+        />
+      )}
+      {showCategoriesModal && (
+        <CategoryManagerModal
+          onClose={() => setShowCategoriesModal(false)}
+          onOpenInventory={() => setCurrentView('inventory')}
+        />
+      )}
+      {showStockEnquiryModal && (
+        <StockEnquiryModal onClose={() => setShowStockEnquiryModal(false)} />
+      )}
 
       {/* Update modal — release notes + Export-backup-first nudge + Update Now */}
       {/* Notification popover — rendered as a click-out modal so it works on

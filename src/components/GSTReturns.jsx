@@ -12,6 +12,7 @@ import { billInInr } from '../utils/fx';
 import { zeroRatedTotals, withoutZeroRated } from '../utils/lut';
 // v1.10.86 - (#175) a "2B only" row opens a purchase bill filled in from 2B.
 import { purchaseFromTwoB, putTwoBDraft, keepTwoBFile, keptTwoBFile, wantsBackToTwoB, clearBackToTwoB, twoBNoteCount } from '../utils/gstr2bBill';
+import GstHealthPanel from './GstHealthPanel';
 
 const GST_TYPES = ['tax-invoice', 'credit-note'];
 // GSTR-1 Table 13 "nature of document" codes.
@@ -1580,6 +1581,8 @@ export default function GSTReturns({ onOpenPurchases } = {}) {
         secondary={<BarButton icon={ExternalLink} label="GST Portal" href="https://gst.gov.in" target="_blank" rel="noopener noreferrer"
           title="GST Portal: open gst.gov.in in your browser" />}
       />
+
+      <GstHealthPanel bills={bills} profile={profile} />
 
       {/* Warnings — collapsed by default, only errors show */}
       {warnings.filter(w => w.type === 'error').length > 0 && (

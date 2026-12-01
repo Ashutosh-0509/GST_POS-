@@ -6,6 +6,7 @@ import { poCounterKey, formatPoNumber } from './utils/purchaseOrders';
 import { dnCounterKey, formatDnNumber } from './utils/debitNotes';
 import { salesOrderOf, releaseChallansPlan, reabsorbChallansPlan } from './utils/salesOrders';
 import { DEFAULT_LEVEL_NAMES, normaliseLevelNames, priceLevelList } from './utils/priceLevels';
+import { defaultReportingPeriod, normalizeReportingPeriod } from './utils/reportingPeriod';
 
 import { logProblem } from './utils/problemLog';
 import { setUpdateProgress } from './utils/updateNotice';
@@ -64,7 +65,7 @@ async function apiFetch(url, options = {}) {
   }
   return res.json();
 }
-const DATA_SAVED_PATHS = /\/api\/(bills|products|recurring|purchases|receipts|stock-adjustments|productions|import|trash)\b/;
+const DATA_SAVED_PATHS = /\/api\/(bills|products|recurring|purchases|receipts|stock-adjustments|productions|vouchers|import|trash)\b/;
 export const DATA_SAVED_EVENT = 'fgsb:data-saved';
 
 // ---- Close the books + edit history (v1.10.85; checked by the server) ----
@@ -986,4 +987,65 @@ export const importData = async (jsonString, selection) => {
   if (sel.localStorage && data.localStorage) restoreLocalStorage(data.localStorage);
 
   return result;
+};
+
+// ---- Global Reporting Period (Alt+F2, Spec Section 6.1) ----
+export const REPORTING_PERIOD_CHANGED_EVENT = 'fgsb:reporting-period-changed';
+const REPORTING_PERIOD_KEY = 'gst_reportingPeriod';
+
+export const getReportingPeriod = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(REPORTING_PERIOD_KEY) || 'null');
+    return normalizeReportingPeriod(raw);
+  } catch {
+    return defaultReportingPeriod();
+  }
+};
+
+export const setReportingPeriod = (period) => {
+  const next = normalizeReportingPeriod(period);
+  try { localStorage.setItem(REPORTING_PERIOD_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(REPORTING_PERIOD_CHANGED_EVENT, { detail: next }));
+  }
+  return next;
+};
+
+// ---- Classic Dense 3-Pane Desktop Layout (Spec Section 6.1) ----
+export const CLASSIC_LAYOUT_CHANGED_EVENT = 'fgsb:classic-layout-changed';
+const CLASSIC_LAYOUT_KEY = 'gst_classicLayout';
+
+export const getClassicLayout = () => {
+  try {
+    const raw = localStorage.getItem(CLASSIC_LAYOUT_KEY);
+    return raw === null ? true : raw === 'true';
+  } catch {
+    return true;
+  }
+};
+
+export const setClassicLayout = (enabled) => {
+  const val = !!enabled;
+  try { localStorage.setItem(CLASSIC_LAYOUT_KEY, String(val)); } catch { /* private mode */ }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(CLASSIC_LAYOUT_CHANGED_EVENT, { detail: val }));
+  }
+  return val;
+};
+
+// ---- Accounting Vouchers (Contra F4, Journal F7, Income Alt+I, Payment F5) ----
+export const getAllVouchers = () => apiFetch(`${API}/vouchers`);
+export const saveVoucher = (voucher) => apiFetch(`${API}/vouchers`, { method: 'POST', body: JSON.stringify(voucher) });
+export const deleteVoucher = (id) => apiFetch(`${API}/vouchers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+
+// ---- POS Cash Sessions & Held Bills (Spec Section 6.3, SL-11, SL-12) ----
+export const getCashSessions = () => apiFetch(`${API}/cash-sessions`);
+export const saveCashSession = (session) => apiFetch(`${API}/cash-sessions`, { method: 'POST', body: JSON.stringify(session) });
+
+const HELD_BILLS_KEY = 'gst_posHeldBills';
+export const getHeldBills = () => {
+  try { return JSON.parse(localStorage.getItem(HELD_BILLS_KEY) || '[]'); } catch { return []; }
+};
+export const saveHeldBills = (list) => {
+  try { localStorage.setItem(HELD_BILLS_KEY, JSON.stringify(list || [])); } catch { /* private mode */ }
 };

@@ -4459,3 +4459,176 @@ html[data-compact] .client-card-header .client-avatar { width: 32px; height: 32p
 .btn-sm { padding: 0.35rem 0.75rem; font-size: 0.8rem; }
 .btn-link, .link-btn { background: none; border: 0; padding: 0; color: var(--primary); cursor: pointer; font: inherit; text-decoration: underline; }
 .stat-icon-red { background: var(--danger-light); color: var(--danger); }
+
+/* ---- Classic Dense 3-Pane Desktop Layout & Shortcut Panel (Spec Section 6.1) ---- */
+.app-layout.app-classic {
+  --bg: #e7ede5;
+  --bg-primary: #e7ede5;
+  --bg-secondary: #f3f6f2;
+  --bg-tertiary: #dce4da;
+  --card-bg: #ffffff;
+  --border: #c5d0c3;
+  --border-color: #c5d0c3;
+  background: var(--bg);
+}
+[data-theme="dark"] .app-layout.app-classic {
+  --bg: #0f172a;
+  --bg-primary: #0f172a;
+  --bg-secondary: #1e293b;
+  --bg-tertiary: #334155;
+  --card-bg: rgba(30, 41, 59, 0.96);
+  --border: #334155;
+  --border-color: #334155;
+}
+.app-layout.app-classic .sidebar {
+  width: 224px;
+  padding: 0.65rem 0.55rem;
+}
+.app-layout.app-classic .nav-btn {
+  padding: 0.36rem 0.6rem;
+  font-size: 0.8rem;
+  border-radius: 5px;
+}
+.app-layout.app-classic .main-content {
+  flex: 1;
+  min-width: 0;
+}
+.app-layout.app-classic .app-topbar {
+  padding: 0.4rem 0.85rem;
+  min-height: 44px;
+}
+.shortcut-panel {
+  width: 226px;
+  flex-shrink: 0;
+  background: var(--bg-secondary);
+  border-left: 1px solid var(--border-color);
+  padding: 0.55rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  height: 100vh;
+  position: sticky;
+  top: 0;
+  overflow-y: auto;
+  font-size: 0.78rem;
+}
+.shortcut-panel-top-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  width: 100%;
+  padding: 0.42rem 0.55rem;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.shortcut-panel-top-btn:hover {
+  background: var(--bg-tertiary);
+}
+.shortcut-period-box {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--card-bg);
+  padding: 0.45rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.shortcut-period-head {
+  background: none;
+  border: 0;
+  padding: 0;
+  text-align: left;
+  font-size: 0.75rem;
+  font-weight: 700;
+  color: var(--primary);
+  cursor: pointer;
+}
+.shortcut-period-head:hover {
+  text-decoration: underline;
+}
+.shortcut-period-dates {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.shortcut-period-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+.shortcut-period-row input[type="date"] {
+  flex: 1;
+  min-width: 0;
+  padding: 0.18rem 0.3rem;
+  font-size: 0.72rem;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-secondary);
+  color: var(--text);
+}
+.shortcut-period-badge {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+  text-align: center;
+  padding-top: 0.1rem;
+  border-top: 1px dashed var(--border-color);
+}
+.shortcut-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.shortcut-item {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.3rem 0.45rem;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.76rem;
+  cursor: pointer;
+  text-align: left;
+}
+.shortcut-item:hover {
+  background: var(--bg-tertiary);
+  border-color: var(--border-color);
+}
+.shortcut-item-primary {
+  font-weight: 700;
+  background: var(--primary-light);
+  color: var(--primary);
+}
+.shortcut-key {
+  display: inline-block;
+  min-width: 48px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.69rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+.shortcut-item-primary .shortcut-key {
+  color: var(--primary);
+}
+.shortcut-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@media (max-width: 1120px) {
+  .shortcut-panel {
+    display: none;
+  }
+}

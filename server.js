@@ -16,6 +16,7 @@ import { fileURLToPath } from 'url';
 // v1.10.83 - same redaction as the browser's Problem log, for errors.log lines.
 import { redact } from './src/utils/errorReport.js';
 import { validateCashEntry, cleanCashEntry } from './src/utils/cashBook.js';
+import { validateVoucher, cleanVoucher } from './src/utils/accountingVouchers.js';
 import { validatePurchasePayments } from './src/utils/purchasePayments.js';
 import { templateTotals, templateItems, clientYearToDate, nextCounterValue, startFor, numberSeriesFor, counterKeyFor, formatDocNumber, businessKeyOf, getFinancialYearLabel, INVOICE_TYPES, withNewActSections } from './src/utils.js';
 import { resolveAppHome } from './src/utils/appHome.js';
@@ -1032,6 +1033,65 @@ app.delete('/api/cash-book/:id', (req, res) => {
   try {
     deleteFile(filePath);
     res.json({ success: true });
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
+// Accounting Vouchers: Contra (F4), Journal (F7), Income (Alt+I), Payment (F5)
+app.get('/api/vouchers', (req, res) => {
+  const list = readAllFromDir('vouchers');
+  list.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  res.json(list);
+});
+
+app.post('/api/vouchers', (req, res) => {
+  const problem = validateVoucher(req.body);
+  if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
+  const voucher = cleanVoucher(req.body);
+  const dir = path.join(DATA_DIR, 'vouchers');
+  const filePath = path.join(dir, safeFileName(voucher.id) + '.json');
+  if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  try {
+    writeJSON(filePath, voucher);
+    res.json({ success: true, id: voucher.id, voucher });
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
+app.delete('/api/vouchers/:id', (req, res) => {
+  const dir = path.join(DATA_DIR, 'vouchers');
+  const filePath = path.join(dir, safeFileName(req.params.id) + '.json');
+  if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  try {
+    deleteFile(filePath);
+    res.json({ success: true });
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
+// POS Cash Sessions (open/close register with denominations, SL-12)
+app.get('/api/cash-sessions', (req, res) => {
+  const list = readAllFromDir('cash-sessions');
+  list.sort((a, b) => String(b.openedAt || '').localeCompare(String(a.openedAt || '')));
+  res.json(list);
+});
+
+app.post('/api/cash-sessions', (req, res) => {
+  const s = req.body;
+  if (!s || typeof s !== 'object' || Array.isArray(s)) {
+    return res.status(400).json({ error: 'Invalid cash session', code: 'bad-request' });
+  }
+  const id = String(s.id || '').trim() || `cs_${Date.now().toString(36)}`;
+  const session = { ...s, id, updatedAt: new Date().toISOString() };
+  const dir = path.join(DATA_DIR, 'cash-sessions');
+  const filePath = path.join(dir, safeFileName(id) + '.json');
+  if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  try {
+    writeJSON(filePath, session);
+    res.json({ success: true, id, session });
   } catch (err) {
     errRes(res, 500, 'server-error', err);
   }
