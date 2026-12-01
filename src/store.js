@@ -1049,3 +1049,48 @@ export const getHeldBills = () => {
 export const saveHeldBills = (list) => {
   try { localStorage.setItem(HELD_BILLS_KEY, JSON.stringify(list || [])); } catch { /* private mode */ }
 };
+
+// ---- Multi-Branch, Stock Transfers, Staff Switcher & Gift Cards ----
+export const BRANCH_CHANGED_EVENT = 'fgsb:branch-changed';
+export const STAFF_CHANGED_EVENT = 'fgsb:staff-changed';
+const ACTIVE_BRANCH_KEY = 'gst_activeBranchId';
+const ACTIVE_STAFF_KEY = 'gst_activeStaff';
+const CUSTOMER_GROUPS_KEY = 'gst_customerGroups';
+
+export const getBranches = () => apiFetch(`${API}/branches`);
+export const saveBranch = (branch) => apiFetch(`${API}/branches`, { method: 'POST', body: JSON.stringify(branch) });
+export const getStockTransfers = () => apiFetch(`${API}/stock-transfers`);
+export const saveStockTransfer = (transfer) => apiFetch(`${API}/stock-transfers`, { method: 'POST', body: JSON.stringify(transfer) });
+export const getStaffList = () => apiFetch(`${API}/staff`);
+export const saveStaffMember = (staff) => apiFetch(`${API}/staff`, { method: 'POST', body: JSON.stringify(staff) });
+export const getGiftCards = () => apiFetch(`${API}/gift-cards`);
+export const saveGiftCard = (card) => apiFetch(`${API}/gift-cards`, { method: 'POST', body: JSON.stringify(card) });
+
+export const getActiveBranchId = () => {
+  try { return localStorage.getItem(ACTIVE_BRANCH_KEY) || 'all'; } catch { return 'all'; }
+};
+export const setActiveBranchId = (branchId) => {
+  const val = branchId || 'all';
+  try { localStorage.setItem(ACTIVE_BRANCH_KEY, val); } catch { /* ignore */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(BRANCH_CHANGED_EVENT, { detail: val }));
+  return val;
+};
+
+export const getActiveStaff = () => {
+  try { return JSON.parse(localStorage.getItem(ACTIVE_STAFF_KEY) || 'null'); } catch { return null; }
+};
+export const setActiveStaff = (staff) => {
+  try { localStorage.setItem(ACTIVE_STAFF_KEY, JSON.stringify(staff || null)); } catch { /* ignore */ }
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(STAFF_CHANGED_EVENT, { detail: staff || null }));
+  return staff || null;
+};
+
+export const getCustomerGroups = () => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CUSTOMER_GROUPS_KEY) || 'null');
+    return Array.isArray(raw) && raw.length ? raw : null;
+  } catch { return null; }
+};
+export const saveCustomerGroups = (groups) => {
+  try { localStorage.setItem(CUSTOMER_GROUPS_KEY, JSON.stringify(groups || [])); } catch { /* ignore */ }
+};

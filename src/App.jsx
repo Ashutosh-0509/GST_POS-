@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Home, FileText, Settings, Plus, Users, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, Menu, Heart, Banknote, Columns3 } from 'lucide-react';
-import { getAllProfilesWithHidden, saveProfile, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, hideCompaniesAgain, isOpenedHidden, getReportingPeriod, setReportingPeriod, REPORTING_PERIOD_CHANGED_EVENT, getClassicLayout, setClassicLayout, CLASSIC_LAYOUT_CHANGED_EVENT, DATA_SAVED_EVENT } from './store';
+import { getAllProfilesWithHidden, saveProfile, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, hideCompaniesAgain, isOpenedHidden, getReportingPeriod, setReportingPeriod, REPORTING_PERIOD_CHANGED_EVENT, getClassicLayout, setClassicLayout, CLASSIC_LAYOUT_CHANGED_EVENT, getBranches, getActiveBranchId, setActiveBranchId, getActiveStaff, DATA_SAVED_EVENT } from './store';
 import { isModuleEnabled, localToday, DOCS_URL, trackedStock } from './utils';
 import { orderedMenu } from './utils/businessTypes';
 import SidebarMenu, { NavDot } from './components/SidebarMenu';
@@ -62,6 +62,7 @@ import { matchShortcut } from './utils/shortcuts';
 import ShortcutPanel from './components/ShortcutPanel';
 import ReportingPeriodModal from './components/ReportingPeriodModal';
 import { CategoryManagerModal, StockEnquiryModal } from './components/InventoryQuickModals';
+import { BranchTransferModal, CashierSwitchModal } from './components/BranchStaffModals';
 
 const openDocs = () => window.open(DOCS_URL, '_blank', 'noopener,noreferrer');
 
@@ -314,7 +315,16 @@ function App() {
   const [showPeriodModal, setShowPeriodModal] = useState(false);
   const [showCategoriesModal, setShowCategoriesModal] = useState(false);
   const [showStockEnquiryModal, setShowStockEnquiryModal] = useState(false);
+  const [showTransferModal, setShowTransferModal] = useState(false);
+  const [showCashierModal, setShowCashierModal] = useState(false);
+  const [branches, setBranches] = useState([]);
+  const [activeBranchId, setActiveBranchState] = useState(() => getActiveBranchId());
+  const [activeStaff, setActiveStaffState] = useState(() => getActiveStaff());
   const [voucherTab, setVoucherTab] = useState('contra');
+
+  useEffect(() => {
+    getBranches().then(b => setBranches(b || [])).catch(() => {});
+  }, []);
   const [reportingPeriod, setReportingPeriodState] = useState(() => getReportingPeriod());
   const [classicLayout, setClassicLayoutState] = useState(() => getClassicLayout());
 
@@ -755,13 +765,34 @@ function App() {
     ),
   })[id]);
 
-  // Append Classic 3-pane layout toggle to topActions
+  // Append Branch Selector, Cashier Switcher, Stock Transfers & Classic 3-pane toggle
   const layoutToggleBtn = (
-    <button key="classic-layout" type="button" className="topbar-btn" onClick={toggleClassicLayout}
-      title={classicLayout ? 'Switch to Modern layout' : 'Switch to Classic 3-pane layout'}
-      aria-label="Toggle Classic 3-pane layout" aria-pressed={classicLayout}>
-      <Columns3 size={18} />
-    </button>
+    <>
+      <select
+        className="input"
+        style={{ width: 'auto', padding: '0.2rem 0.45rem', fontSize: '0.76rem', height: 30 }}
+        value={activeBranchId}
+        onChange={(e) => setActiveBranchState(setActiveBranchId(e.target.value))}
+        title="Active Branch"
+        aria-label="Active Branch"
+      >
+        <option value="all">All Branches</option>
+        {branches.map(b => <option key={b.id} value={b.id}>{b.code}: {b.name}</option>)}
+      </select>
+      <button type="button" className="btn btn-secondary btn-sm" style={{ padding: '0.22rem 0.5rem', fontSize: '0.75rem' }}
+        onClick={() => setShowTransferModal(true)} title="Branch Stock Transfers (Approval Required)">
+        Transfers
+      </button>
+      <button type="button" className="btn btn-secondary btn-sm" style={{ padding: '0.22rem 0.5rem', fontSize: '0.75rem' }}
+        onClick={() => setShowCashierModal(true)} title="Switch Cashier / Staff (Shared PC)">
+        {activeStaff?.name || 'Owner'}
+      </button>
+      <button key="classic-layout" type="button" className="topbar-btn" onClick={toggleClassicLayout}
+        title={classicLayout ? 'Switch to Modern layout' : 'Switch to Classic 3-pane layout'}
+        aria-label="Toggle Classic 3-pane layout" aria-pressed={classicLayout}>
+        <Columns3 size={18} />
+      </button>
+    </>
   );
 
   // Unified shortcut action router (Book Keeper muscle memory + existing shortcuts).
@@ -1208,6 +1239,12 @@ function App() {
       )}
       {showStockEnquiryModal && (
         <StockEnquiryModal onClose={() => setShowStockEnquiryModal(false)} />
+      )}
+      {showTransferModal && (
+        <BranchTransferModal activeStaff={activeStaff} onClose={() => setShowTransferModal(false)} />
+      )}
+      {showCashierModal && (
+        <CashierSwitchModal activeStaff={activeStaff} onSwitch={setActiveStaffState} onClose={() => setShowCashierModal(false)} />
       )}
 
       {/* Update modal — release notes + Export-backup-first nudge + Update Now */}

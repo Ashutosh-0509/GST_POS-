@@ -17,6 +17,9 @@ import { fileURLToPath } from 'url';
 import { redact } from './src/utils/errorReport.js';
 import { validateCashEntry, cleanCashEntry } from './src/utils/cashBook.js';
 import { validateVoucher, cleanVoucher } from './src/utils/accountingVouchers.js';
+import { DEFAULT_BRANCHES, validateBranch, validateStockTransfer } from './src/utils/branches.js';
+import { DEFAULT_STAFF, validateStaffMember } from './src/utils/staffAuth.js';
+import { validateGiftCard } from './src/utils/loyaltyAndOffers.js';
 import { validatePurchasePayments } from './src/utils/purchasePayments.js';
 import { templateTotals, templateItems, clientYearToDate, nextCounterValue, startFor, numberSeriesFor, counterKeyFor, formatDocNumber, businessKeyOf, getFinancialYearLabel, INVOICE_TYPES, withNewActSections } from './src/utils.js';
 import { resolveAppHome } from './src/utils/appHome.js';
@@ -1092,6 +1095,102 @@ app.post('/api/cash-sessions', (req, res) => {
   try {
     writeJSON(filePath, session);
     res.json({ success: true, id, session });
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
+// Multi-Branch (3 branches, consolidated stock) & Approval-gated Stock Transfers
+app.get('/api/branches', (req, res) => {
+  const list = readAllFromDir('branches');
+  if (list.length === 0) return res.json(DEFAULT_BRANCHES);
+  res.json(list);
+});
+
+app.post('/api/branches', (req, res) => {
+  const problem = validateBranch(req.body);
+  if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
+  const id = String(req.body.id || '').trim() || `br_${Date.now().toString(36)}`;
+  const branch = { ...req.body, id, updatedAt: new Date().toISOString() };
+  const dir = path.join(DATA_DIR, 'branches');
+  const filePath = path.join(dir, safeFileName(id) + '.json');
+  if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  try {
+    writeJSON(filePath, branch);
+    res.json({ success: true, id, branch });
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
+app.get('/api/stock-transfers', (req, res) => {
+  const list = readAllFromDir('stock-transfers');
+  list.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+  res.json(list);
+});
+
+app.post('/api/stock-transfers', (req, res) => {
+  const problem = validateStockTransfer(req.body);
+  if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
+  const id = String(req.body.id || '').trim() || `tr_${Date.now().toString(36)}`;
+  const transfer = {
+    status: 'requested',
+    createdAt: new Date().toISOString(),
+    ...req.body,
+    id,
+    updatedAt: new Date().toISOString(),
+  };
+  const dir = path.join(DATA_DIR, 'stock-transfers');
+  const filePath = path.join(dir, safeFileName(id) + '.json');
+  if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  try {
+    writeJSON(filePath, transfer);
+    res.json({ success: true, id, transfer });
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
+// Staff / Shared-PC Quick Cashier Switcher
+app.get('/api/staff', (req, res) => {
+  const list = readAllFromDir('staff');
+  if (list.length === 0) return res.json(DEFAULT_STAFF);
+  res.json(list);
+});
+
+app.post('/api/staff', (req, res) => {
+  const problem = validateStaffMember(req.body);
+  if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
+  const id = String(req.body.id || '').trim() || `st_${Date.now().toString(36)}`;
+  const staff = { ...req.body, id, updatedAt: new Date().toISOString() };
+  const dir = path.join(DATA_DIR, 'staff');
+  const filePath = path.join(dir, safeFileName(id) + '.json');
+  if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  try {
+    writeJSON(filePath, staff);
+    res.json({ success: true, id, staff });
+  } catch (err) {
+    errRes(res, 500, 'server-error', err);
+  }
+});
+
+// Gift Cards & Shopping Vouchers
+app.get('/api/gift-cards', (req, res) => {
+  const list = readAllFromDir('gift-cards');
+  res.json(list);
+});
+
+app.post('/api/gift-cards', (req, res) => {
+  const problem = validateGiftCard(req.body);
+  if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
+  const id = String(req.body.id || '').trim() || `gc_${Date.now().toString(36)}`;
+  const card = { status: 'active', createdAt: new Date().toISOString(), ...req.body, id, updatedAt: new Date().toISOString() };
+  const dir = path.join(DATA_DIR, 'gift-cards');
+  const filePath = path.join(dir, safeFileName(id) + '.json');
+  if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
+  try {
+    writeJSON(filePath, card);
+    res.json({ success: true, id, card });
   } catch (err) {
     errRes(res, 500, 'server-error', err);
   }

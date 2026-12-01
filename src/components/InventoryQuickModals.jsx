@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { X, Search, FolderTree, Package } from 'lucide-react';
-import { getAllProducts, getProfile } from '../store';
+import { getAllProducts, getProfile, getBranches, getStockTransfers } from '../store';
 import { formatCurrency, belongsToProfile, trackedStock } from '../utils';
 import { extractCategories, filterStockEnquiry } from '../utils/inventoryExtensions';
+import { getBranchStockMap } from '../utils/branches';
 
 const CUSTOM_CATS_KEY = 'gst_customCategories';
 
@@ -82,12 +83,23 @@ export function CategoryManagerModal({ onClose, onOpenInventory }) {
 export function StockEnquiryModal({ onClose }) {
   const [products, setProducts] = useState([]);
   const [profile, setProfile] = useState(null);
+  const [branches, setBranches] = useState([]);
+  const [transfers, setTransfers] = useState([]);
   const [query, setQuery] = useState('');
   const inputRef = useRef(null);
 
   useEffect(() => {
-    Promise.all([getAllProducts().catch(() => []), getProfile().catch(() => null)])
-      .then(([p, prof]) => { setProducts(p || []); setProfile(prof); });
+    Promise.all([
+      getAllProducts().catch(() => []),
+      getProfile().catch(() => null),
+      getBranches().catch(() => []),
+      getStockTransfers().catch(() => []),
+    ]).then(([p, prof, b, t]) => {
+      setProducts(p || []);
+      setProfile(prof);
+      setBranches(b || []);
+      setTransfers(t || []);
+    });
     inputRef.current?.focus();
   }, []);
 
@@ -119,17 +131,19 @@ export function StockEnquiryModal({ onClose }) {
               <tr>
                 <th>Item</th>
                 <th>Category</th>
-                <th className="text-right">Stock</th>
+                {branches.map(b => <th key={b.id} className="text-right">{b.code}</th>)}
+                <th className="text-right">Total Stock</th>
                 <th className="text-right">Sale Rate</th>
                 <th className="text-right">MRP</th>
               </tr>
             </thead>
             <tbody>
               {matches.length === 0 ? (
-                <tr><td colSpan={5} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1rem' }}>No matching items</td></tr>
+                <tr><td colSpan={5 + branches.length} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1rem' }}>No matching items</td></tr>
               ) : matches.slice(0, 100).map((p) => {
                 const qty = trackedStock(p);
                 const low = p.reorderQty && qty <= Number(p.reorderQty);
+                const bMap = getBranchStockMap(p, branches, transfers);
                 return (
                   <tr key={p.id || p.name}>
                     <td>
@@ -137,6 +151,7 @@ export function StockEnquiryModal({ onClose }) {
                       {(p.barcode || p.sku) && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{p.sku || p.barcode}</div>}
                     </td>
                     <td>{p.category || '—'}</td>
+                    {branches.map(b => <td key={b.id} className="text-right">{bMap[b.id] ?? 0}</td>)}
                     <td className="text-right" style={{ color: qty <= 0 || low ? 'var(--danger)' : undefined, fontWeight: 600 }}>
                       {qty} {p.unit || ''}
                     </td>

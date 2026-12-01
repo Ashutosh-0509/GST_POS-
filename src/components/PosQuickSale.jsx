@@ -1,14 +1,19 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
-import { ShoppingCart, PauseCircle, PlayCircle, Trash2, CheckCircle2, Banknote, Search, Plus } from 'lucide-react';
+import { ShoppingCart, PauseCircle, PlayCircle, Trash2, CheckCircle2, Banknote, Search, Plus, Gift, History, Printer } from 'lucide-react';
 import {
-  getAllProducts, getAllClients, getAllBills, getProfile, getNextInvoiceNumber, saveBill,
+  getAllProducts, getAllClients, getAllBills, getProfile, getNextInvoiceNumber, saveBill, saveClient,
   getCashSessions, saveCashSession, getHeldBills, saveHeldBills,
+  getGiftCards, saveGiftCard, getActiveBranchId, getActiveStaff, getCustomerGroups,
 } from '../store';
 import { formatCurrency, localToday, businessKeyOf, belongsToProfile } from '../utils';
 import {
   DENOMINATIONS, PAYMENT_MODES, parseScanInput, computePosCart,
   computeSplitPayment, computeDenominationsTotal, buildCashSessionSummary,
 } from '../utils/posEngine';
+import {
+  DEFAULT_CUSTOMER_GROUPS, groupDiscountForClient, computeEarnedPoints,
+  computeRedeemValue, redeemGiftCardBalance, getCustomerPurchaseHistory,
+} from '../utils/loyaltyAndOffers';
 import PageHeader from './PageHeader';
 import { toast } from './Toast';
 
@@ -18,7 +23,9 @@ export default function PosQuickSale({ onOpenInvoice }) {
   const [bills, setBills] = useState([]);
   const [profile, setProfile] = useState(null);
   const [sessions, setSessions] = useState([]);
+  const [giftCards, setGiftCards] = useState([]);
   const [heldBills, setHeldBills] = useState(() => getHeldBills());
+  const customerGroups = useMemo(() => getCustomerGroups() || DEFAULT_CUSTOMER_GROUPS, []);
 
   const [scanText, setScanText] = useState('');
   const [cart, setCart] = useState([]);
@@ -26,30 +33,39 @@ export default function PosQuickSale({ onOpenInvoice }) {
   const [taxInclusive, setTaxInclusive] = useState(true);
   const [customerName, setCustomerName] = useState('Cash Sale');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [matchedClient, setMatchedClient] = useState(null);
+  const [redeemPoints, setRedeemPoints] = useState('');
+  const [giftCardCode, setGiftCardCode] = useState('');
   const [splits, setSplits] = useState([{ mode: 'cash', amount: '' }]);
   const [saving, setSaving] = useState(false);
 
   // Modals
   const [showHeldModal, setShowHeldModal] = useState(false);
   const [showSessionModal, setShowSessionModal] = useState(false);
+  const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [showGiftModal, setShowGiftModal] = useState(false);
+  const [newGcCode, setNewGcCode] = useState('');
+  const [newGcBalance, setNewGcBalance] = useState('500');
   const [openingFloat, setOpeningFloat] = useState('1000');
   const [denomCounts, setDenomCounts] = useState({});
 
   const scanRef = useRef(null);
 
   const loadAll = async () => {
-    const [p, c, b, prof, cs] = await Promise.all([
+    const [p, c, b, prof, cs, gc] = await Promise.all([
       getAllProducts().catch(() => []),
       getAllClients().catch(() => []),
       getAllBills().catch(() => []),
       getProfile().catch(() => null),
       getCashSessions().catch(() => []),
+      getGiftCards().catch(() => []),
     ]);
     setProducts(p || []);
     setClients(c || []);
     setBills(b || []);
     setProfile(prof);
     setSessions(cs || []);
+    setGiftCards(gc || []);
   };
 
   useEffect(() => {
@@ -67,13 +83,24 @@ export default function PosQuickSale({ onOpenInvoice }) {
     [sessions, bKey],
   );
 
-  const cartSummary = useMemo(
-    () => computePosCart(cart, billDiscountPct, taxInclusive),
-    [cart, billDiscountPct, taxInclusive],
+  const isComposition = !!profile?.compositionScheme;
+  const cartSummary = useMemo(() => {
+    // 1% Composition dealers do not collect GST on sales bills
+    const effectiveLines = isComposition ? cart.map(l => ({ ...l, gstRate: 0 })) : cart;
+    return computePosCart(effectiveLines, billDiscountPct, taxInclusive);
+  }, [cart, billDiscountPct, taxInclusive, isComposition]);
+  const loyaltyRedeem = useMemo(
+    () => computeRedeemValue(redeemPoints, matchedClient?.loyaltyPoints || 0, cartSummary.grandTotal),
+    [redeemPoints, matchedClient, cartSummary.grandTotal],
   );
+  const netPayable = Math.max(0, cartSummary.grandTotal - loyaltyRedeem.discountAmount);
   const splitSummary = useMemo(
-    () => computeSplitPayment(cartSummary.grandTotalPaise, splits),
-    [cartSummary.grandTotalPaise, splits],
+    () => computeSplitPayment(Math.round(netPayable * 100), splits),
+    [netPayable, splits],
+  );
+  const customerHistory = useMemo(
+    () => getCustomerPurchaseHistory(matchedClient || { name: customerName, phone: customerPhone }, bills),
+    [matchedClient, customerName, customerPhone, bills],
   );
 
   const addProductToCart = (prod, qty = 1) => {
@@ -127,8 +154,15 @@ export default function PosQuickSale({ onOpenInvoice }) {
     const clean = phone.replace(/\D/g, '');
     if (clean.length >= 6) {
       const match = clients.find(c => String(c.phone || '').replace(/\D/g, '').endsWith(clean));
-      if (match) setCustomerName(match.name);
+      if (match) {
+        setCustomerName(match.name);
+        setMatchedClient(match);
+        const grpDisc = groupDiscountForClient(match, customerGroups);
+        if (grpDisc > 0) setBillDiscountPct(grpDisc);
+        return;
+      }
     }
+    setMatchedClient(null);
   };
 
   const handleHoldBill = () => {
@@ -159,27 +193,66 @@ export default function PosQuickSale({ onOpenInvoice }) {
     scanRef.current?.focus();
   };
 
-  const handlePayAndSave = async () => {
+  const printThermalReceipt = (bill) => {
+    const win = window.open('', '_blank', 'width=340,height=600');
+    if (!win) return;
+    const rows = (bill.items || []).map(it => (
+      `<tr><td>${it.name}</td><td style="text-align:right">${it.qty}</td><td style="text-align:right">${it.rate}</td><td style="text-align:right">${it.total}</td></tr>`
+    )).join('');
+    win.document.write(`<!doctype html><html><head><title>${bill.details.invoiceNumber}</title>
+      <style>body{font-family:monospace;width:76mm;margin:4mm auto;font-size:12px}h3,p{margin:2px 0;text-align:center}table{width:100%;border-collapse:collapse;margin:6px 0}th,td{padding:2px 0;border-bottom:1px dashed #999;font-size:11px}</style>
+      </head><body>
+      <h3>${profile?.businessName || 'Receipt'}</h3>
+      <p>${profile?.gstin ? `GSTIN: ${profile.gstin}` : ''}</p>
+      ${isComposition ? '<p><strong>Composition taxable person, not eligible to collect tax on supplies</strong></p>' : ''}
+      <p>Bill: ${bill.details.invoiceNumber} · ${bill.details.invoiceDate}</p>
+      <p>Customer: ${bill.client.name}</p>
+      <table><thead><tr><th align="left">Item</th><th align="right">Qty</th><th align="right">Rate</th><th align="right">Amt</th></tr></thead><tbody>${rows}</tbody></table>
+      <p style="text-align:right;font-size:14px"><strong>Total: ₹${bill.totals.grandTotal}</strong></p>
+      <p>Thank you! Visit again.</p>
+      <script>window.print();</script></body></html>`);
+    win.document.close();
+  };
+
+  const handlePayAndSave = async (andPrint = false) => {
     if (cart.length === 0) { toast('Add at least one item to bill', 'warn'); return; }
     setSaving(true);
     try {
       const today = localToday();
-      const invType = profile?.compositionScheme ? 'bill-of-supply' : 'tax-invoice';
+      const activeBranchId = getActiveBranchId();
+      const activeStaff = getActiveStaff();
+      const invType = isComposition ? 'bill-of-supply' : 'tax-invoice';
+      const prefix = activeStaff?.seriesPrefix || (isComposition ? 'BOS' : 'INV');
       const { number: invoiceNumber } = await getNextInvoiceNumber(
-        profile?.compositionScheme ? 'BOS' : 'INV',
+        prefix,
         { invoiceType: invType, businessKey: bKey, invoiceDate: today },
       );
 
       // Default split to full amount if user left it blank for fast 1-key checkout
       const effectiveSplits = splits.some(s => Number(s.amount) > 0)
         ? splits.filter(s => Number(s.amount) > 0).map(s => ({ mode: s.mode, amount: Number(s.amount) }))
-        : [{ mode: 'cash', amount: cartSummary.grandTotal }];
+        : [{ mode: 'cash', amount: netPayable }];
       const primaryMode = effectiveSplits[0]?.mode || 'cash';
       const paidAmount = effectiveSplits.reduce((s, sp) => s + (sp.mode === 'credit' ? 0 : sp.amount), 0);
+
+      // Gift card redemption if selected
+      const gcSplit = effectiveSplits.find(s => s.mode === 'gift-card');
+      if (gcSplit && giftCardCode.trim()) {
+        const card = giftCards.find(g => String(g.code || '').toLowerCase() === giftCardCode.trim().toLowerCase());
+        if (!card || Number(card.balance) < gcSplit.amount) {
+          toast('Invalid gift card code or insufficient balance', 'error');
+          setSaving(false);
+          return;
+        }
+        const { updatedCard } = redeemGiftCardBalance(card, gcSplit.amount);
+        await saveGiftCard(updatedCard);
+      }
 
       const bill = {
         id: `bill_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
         source: 'pos',
+        branchId: activeBranchId,
+        cashierName: activeStaff?.name || 'Owner',
         cashSessionId: activeSession?.id || '',
         invoiceType: invType,
         businessKey: bKey,
@@ -201,20 +274,30 @@ export default function PosQuickSale({ onOpenInvoice }) {
           subtotal: cartSummary.subtotal,
           taxTotal: cartSummary.taxTotal,
           roundOff: cartSummary.roundOff,
-          grandTotal: cartSummary.grandTotal,
+          loyaltyDiscount: loyaltyRedeem.discountAmount,
+          grandTotal: netPayable,
         },
         paymentSplits: effectiveSplits,
         paymentMode: primaryMode.toUpperCase(),
-        amountPaid: Math.min(cartSummary.grandTotal, paidAmount),
-        paymentStatus: paidAmount >= cartSummary.grandTotal ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid',
+        amountPaid: Math.min(netPayable, paidAmount),
+        paymentStatus: paidAmount >= netPayable ? 'paid' : paidAmount > 0 ? 'partial' : 'unpaid',
         createdAt: new Date().toISOString(),
       };
 
       await saveBill(bill);
-      toast(`Saved POS Bill ${invoiceNumber} (${formatCurrency(cartSummary.grandTotal)})`, 'success');
+      if (matchedClient) {
+        const earned = computeEarnedPoints(netPayable);
+        const nextPts = Math.max(0, (Number(matchedClient.loyaltyPoints) || 0) - loyaltyRedeem.pointsUsed + earned);
+        await saveClient({ ...matchedClient, loyaltyPoints: nextPts }).catch(() => {});
+      }
+      if (andPrint) printThermalReceipt(bill);
+      toast(`Saved POS Bill ${invoiceNumber} (${formatCurrency(netPayable)})`, 'success');
       setCart([]);
       setCustomerName('Cash Sale');
       setCustomerPhone('');
+      setMatchedClient(null);
+      setRedeemPoints('');
+      setGiftCardCode('');
       setBillDiscountPct(0);
       setSplits([{ mode: 'cash', amount: '' }]);
       await loadAll();
@@ -224,6 +307,17 @@ export default function PosQuickSale({ onOpenInvoice }) {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleIssueGiftCard = async (e) => {
+    e.preventDefault();
+    const code = newGcCode.trim().toUpperCase();
+    if (!code) return;
+    await saveGiftCard({ code, balance: Number(newGcBalance) || 0, issuedAt: new Date().toISOString() });
+    toast(`Issued Gift Card ${code}`, 'success');
+    setNewGcCode('');
+    setShowGiftModal(false);
+    await loadAll();
   };
 
   const handleOpenSession = async (e) => {
@@ -275,10 +369,13 @@ export default function PosQuickSale({ onOpenInvoice }) {
   return (
     <div className="page-container">
       <PageHeader
-        title="POS Quick Sale (Shift+F8)"
+        title={`POS Quick Sale (Shift+F8)${isComposition ? ' · 1% Composition' : ''}`}
         subtitle={activeSession ? `Register Open · Float ${formatCurrency(activeSession.openingFloat)}` : 'Register not opened'}
         actions={
           <div style={{ display: 'flex', gap: '0.45rem', flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowGiftModal(true)}>
+              <Gift size={15} /> Gift Cards ({giftCards.length})
+            </button>
             <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowSessionModal(true)}>
               <Banknote size={15} /> {activeSession ? 'Cash Session / Z-Report' : 'Open Register'}
             </button>
@@ -391,8 +488,20 @@ export default function PosQuickSale({ onOpenInvoice }) {
             </label>
             <label className="form-group" style={{ margin: 0 }}>
               <span className="form-label">Customer Name</span>
-              <input type="text" className="input" value={customerName} onChange={(e) => setCustomerName(e.target.value)} />
+              <div style={{ display: 'flex', gap: '0.35rem' }}>
+                <input type="text" className="input" value={customerName} onChange={(e) => setCustomerName(e.target.value)} />
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowHistoryModal(true)} title="Customer Purchase History">
+                  <History size={14} />
+                </button>
+              </div>
             </label>
+            {matchedClient && (
+              <div style={{ fontSize: '0.76rem', color: 'var(--primary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.35rem' }}>
+                <span>Loyalty: <strong>{matchedClient.loyaltyPoints || 0} pts</strong></span>
+                <input type="number" min="0" placeholder="Redeem pts" className="input" style={{ width: 92, padding: '0.18rem 0.35rem', fontSize: '0.75rem' }}
+                  value={redeemPoints} onChange={(e) => setRedeemPoints(e.target.value)} />
+              </div>
+            )}
             <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.8rem' }}>
               <label style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', cursor: 'pointer' }}>
                 <input type="checkbox" checked={taxInclusive} onChange={(e) => setTaxInclusive(e.target.checked)} />
@@ -411,7 +520,7 @@ export default function PosQuickSale({ onOpenInvoice }) {
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Tax</span><span>{formatCurrency(cartSummary.taxTotal)}</span></div>
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Round Off</span><span>{formatCurrency(cartSummary.roundOff)}</span></div>
             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '1.15rem', fontWeight: 700, borderTop: '1px solid var(--border-color)', paddingTop: '0.35rem', marginTop: '0.15rem' }}>
-              <span>Payable</span><span>{formatCurrency(cartSummary.grandTotal)}</span>
+              <span>Payable</span><span>{formatCurrency(netPayable)}</span>
             </div>
           </div>
 
@@ -427,11 +536,14 @@ export default function PosQuickSale({ onOpenInvoice }) {
                   onChange={(e) => setSplits(prev => prev.map((r, i) => i === idx ? { ...r, mode: e.target.value } : r))}>
                   {PAYMENT_MODES.map(m => <option key={m} value={m}>{m.toUpperCase()}</option>)}
                 </select>
-                <input type="number" min="0" step="0.01" className="input" placeholder={String(cartSummary.grandTotal || '0')}
+                <input type="number" min="0" step="0.01" className="input" placeholder={String(netPayable || '0')}
                   value={sp.amount}
                   onChange={(e) => setSplits(prev => prev.map((r, i) => i === idx ? { ...r, amount: e.target.value } : r))} />
               </div>
             ))}
+            {splits.some(s => s.mode === 'gift-card') && (
+              <input type="text" className="input" placeholder="Enter Gift Card / Voucher code…" value={giftCardCode} onChange={(e) => setGiftCardCode(e.target.value)} />
+            )}
             {splitSummary.changeDue > 0 && (
               <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--success)' }}>
                 Change Due: {formatCurrency(splitSummary.changeDue)}
@@ -443,10 +555,13 @@ export default function PosQuickSale({ onOpenInvoice }) {
             <button type="button" className="btn btn-secondary" onClick={handleHoldBill} disabled={cart.length === 0}>
               <PauseCircle size={16} /> Hold
             </button>
-            <button type="button" className="btn btn-primary" onClick={handlePayAndSave} disabled={saving || cart.length === 0}>
+            <button type="button" className="btn btn-primary" onClick={() => handlePayAndSave(false)} disabled={saving || cart.length === 0}>
               <CheckCircle2 size={16} /> {saving ? 'Saving…' : 'Pay & Save'}
             </button>
           </div>
+          <button type="button" className="btn btn-secondary" onClick={() => handlePayAndSave(true)} disabled={saving || cart.length === 0}>
+            <Printer size={16} /> Pay &amp; Print Thermal (80mm)
+          </button>
         </div>
       </div>
 
@@ -518,6 +633,59 @@ export default function PosQuickSale({ onOpenInvoice }) {
                 </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {showHistoryModal && (
+        <div className="modal-overlay" onClick={() => setShowHistoryModal(false)}>
+          <div className="modal-content" style={{ maxWidth: '560px' }} onClick={e => e.stopPropagation()}>
+            <h3 className="section-title" style={{ marginTop: 0 }}>Purchase History — {customerName}</h3>
+            <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginTop: 0 }}>
+              Bills: <strong>{customerHistory.bills.length}</strong> · Total Spent: <strong>{formatCurrency(customerHistory.totalSpent)}</strong>
+            </p>
+            <div style={{ maxHeight: '260px', overflowY: 'auto' }}>
+              {customerHistory.bills.length === 0 ? (
+                <p style={{ color: 'var(--text-muted)' }}>No past bills found for this customer.</p>
+              ) : (
+                <table className="data-table">
+                  <thead><tr><th>Date</th><th>Bill No.</th><th>Items</th><th className="text-right">Amount</th></tr></thead>
+                  <tbody>
+                    {customerHistory.bills.slice(0, 30).map(b => (
+                      <tr key={b.id}>
+                        <td>{b.details?.invoiceDate || '—'}</td>
+                        <td>{b.details?.invoiceNumber || '—'}</td>
+                        <td>{(b.items || []).map(i => `${i.name} ×${i.qty}`).join(', ')}</td>
+                        <td className="text-right"><strong>{formatCurrency(b.totals?.grandTotal || 0)}</strong></td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showGiftModal && (
+        <div className="modal-overlay" onClick={() => setShowGiftModal(false)}>
+          <div className="modal-content" style={{ maxWidth: '480px' }} onClick={e => e.stopPropagation()}>
+            <h3 className="section-title" style={{ marginTop: 0 }}>Gift Cards &amp; Shopping Vouchers</h3>
+            <form onSubmit={handleIssueGiftCard} style={{ display: 'grid', gridTemplateColumns: '1fr 110px auto', gap: '0.45rem', marginBottom: '0.75rem' }}>
+              <input type="text" className="input" placeholder="Code (e.g. DIWALI-500)" value={newGcCode} onChange={e => setNewGcCode(e.target.value)} required />
+              <input type="number" min="1" className="input" placeholder="Amount ₹" value={newGcBalance} onChange={e => setNewGcBalance(e.target.value)} required />
+              <button type="submit" className="btn btn-primary btn-sm">Issue</button>
+            </form>
+            <div style={{ maxHeight: '220px', overflowY: 'auto' }}>
+              <table className="data-table">
+                <thead><tr><th>Code</th><th className="text-right">Balance</th><th>Status</th></tr></thead>
+                <tbody>
+                  {giftCards.map(g => (
+                    <tr key={g.id || g.code}><td><strong>{g.code}</strong></td><td className="text-right">{formatCurrency(g.balance)}</td><td>{g.status || 'active'}</td></tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       )}

@@ -81,3 +81,23 @@
     5. Hardware ESC/POS thermal & label printer models (Q5)
     6. Cloud sync / offline retention & multi-branch sync (Q6, Q13)
     7. Payment modes, Windows 7/10/11 target, UI language defaults, CA portal, Loyalty/Gift cards (Q8–Q12)
+
+
+---
+
+## Section 6 — Client Requirements from Section 13 (1% Composition, 3 Branches, Shared-PC Cashiers, Loyalty, Gift Cards, Thermal & CA Export)
+
+### Background Changes
+- **`src/utils/branches.js`** *(new)*: `DEFAULT_BRANCHES` (3 branches), `validateBranch`, `validateStockTransfer`, `transitionTransfer` (approval-gated `requested -> approved -> received`), and `getBranchStockMap` (consolidated stock across all 3 branches).
+- **`src/utils/staffAuth.js`** *(new)*: `STAFF_ROLES` (`owner`, `manager`, `cashier`, `ca`), `canApproveTransfer`, `validateStaffMember`, `findStaffByPin` for shared-PC cashier switching and owner/manager approval PINs.
+- **`src/utils/loyaltyAndOffers.js`** *(new)*: `DEFAULT_CUSTOMER_GROUPS` (`Walk-in`, `Regular Customer` 5%, `VIP / Wholesale` 10%), `groupDiscountForClient`, `computeEarnedPoints`, `computeRedeemValue`, `validateGiftCard`, `redeemGiftCardBalance`, and `getCustomerPurchaseHistory`.
+- **`server.js`**: Added `/api/branches`, `/api/stock-transfers`, `/api/staff`, and `/api/gift-cards` endpoints.
+- **`src/store.js`**: Added branch, stock transfer, staff, gift card, active branch/staff, and customer group helpers.
+- **`scripts/branches-staff-loyalty-test.mjs`** *(new)*: Unit tests for branches, approval-gated stock transfers, staff PINs/roles, loyalty, gift cards, and purchase history.
+
+### UI Changes
+- **`src/components/BranchStaffModals.jsx`** *(new)*: `BranchTransferModal` (request + Owner/Manager PIN approval + consolidated 3-branch stock table) and `CashierSwitchModal` (quick PIN switcher + staff manager for shared counter PCs).
+- **`src/components/InventoryQuickModals.jsx`**: `StockEnquiryModal` (`Alt+S`) now shows per-branch stock columns (`BR1`, `BR2`, `BR3`) alongside Total Stock.
+- **`src/components/PosQuickSale.jsx`**: Added 1% Composition Scheme handling (`0%` tax collected on POS bills + Composition declaration on thermal receipts), Customer Group auto-discount, Loyalty Points earn/redeem, Gift Card issue/redeem, Customer Purchase History modal, and `Pay & Print Thermal (80mm)`.
+- **`src/components/GstHealthPanel.jsx`**: Added `Export for CA` one-click JSON export (bills, CMP-08 1% summary, GST health issues).
+- **`src/App.jsx`**: Added top-bar Branch Selector (`All Branches` / `BR1` / `BR2` / `BR3`), `Transfers` button, and active Cashier PIN switcher pill.

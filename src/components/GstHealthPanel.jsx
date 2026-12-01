@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ShieldCheck, AlertTriangle, ChevronDown, ChevronRight } from 'lucide-react';
+import { ShieldCheck, AlertTriangle, ChevronDown, ChevronRight, Download } from 'lucide-react';
 import { formatCurrency } from '../utils';
 import { runGstHealthCheck, computeCmp08Summary } from '../utils/gstHealthCheck';
 
@@ -11,6 +11,26 @@ export default function GstHealthPanel({ bills = [], profile = {} }) {
     [bills, profile],
   );
 
+  const exportForCa = () => {
+    const payload = {
+      exportedAt: new Date().toISOString(),
+      business: profile?.businessName || '',
+      gstin: profile?.gstin || '',
+      scheme: profile?.compositionScheme ? `Composition (${profile?.compositionRate || 1}%)` : 'Regular',
+      cmp08: computeCmp08Summary(bills, profile?.compositionRate || 1),
+      healthCheckIssues: issues,
+      billCount: bills.length,
+      bills,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `CA-Export-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="card" style={{ marginBottom: '1rem', padding: '0.75rem 1rem' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
@@ -20,11 +40,16 @@ export default function GstHealthPanel({ bills = [], profile = {} }) {
           {issues.length === 0 ? <ShieldCheck size={17} style={{ color: 'var(--success)' }} /> : <AlertTriangle size={17} style={{ color: 'var(--danger)' }} />}
           <span>GST Health Check ({issues.length === 0 ? 'All Clear' : `${issues.length} issue${issues.length !== 1 ? 's' : ''} found`})</span>
         </button>
-        {cmp08 && (
-          <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
-            CMP-08 ({cmp08.ratePct}%): Turnover <strong>{formatCurrency(cmp08.turnover)}</strong> · Tax <strong>{formatCurrency(cmp08.totalTax)}</strong> (CGST {formatCurrency(cmp08.cgst)} + SGST {formatCurrency(cmp08.sgst)})
-          </div>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+          {cmp08 && (
+            <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+              CMP-08 ({cmp08.ratePct}%): Turnover <strong>{formatCurrency(cmp08.turnover)}</strong> · Tax <strong>{formatCurrency(cmp08.totalTax)}</strong> (CGST {formatCurrency(cmp08.cgst)} + SGST {formatCurrency(cmp08.sgst)})
+            </div>
+          )}
+          <button type="button" className="btn btn-secondary btn-sm" onClick={exportForCa} title="Download JSON pack for Chartered Accountant">
+            <Download size={14} /> Export for CA
+          </button>
+        </div>
       </div>
       {open && (
         <div style={{ marginTop: '0.65rem' }}>
