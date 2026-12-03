@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Home, FileText, Settings, Plus, Users, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, Menu, Heart, Banknote, Columns3 } from 'lucide-react';
-import { getAllProfilesWithHidden, saveProfile, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, hideCompaniesAgain, isOpenedHidden, getReportingPeriod, setReportingPeriod, REPORTING_PERIOD_CHANGED_EVENT, getClassicLayout, setClassicLayout, CLASSIC_LAYOUT_CHANGED_EVENT, getBranches, getActiveBranchId, setActiveBranchId, getActiveStaff, DATA_SAVED_EVENT } from './store';
+import { getAllProfilesWithHidden, saveProfile, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, hideCompaniesAgain, isOpenedHidden, getReportingPeriod, setReportingPeriod, REPORTING_PERIOD_CHANGED_EVENT, getClassicLayout, setClassicLayout, CLASSIC_LAYOUT_CHANGED_EVENT, getBranches, getActiveBranchId, setActiveBranchId, getActiveStaff, getStaffStatus, DATA_SAVED_EVENT } from './store';
 import { isModuleEnabled, localToday, DOCS_URL, trackedStock } from './utils';
 import { orderedMenu } from './utils/businessTypes';
 import SidebarMenu, { NavDot } from './components/SidebarMenu';
@@ -48,6 +48,8 @@ const PurchaseBills = lazy(() => import('./components/PurchaseBills'));
 const SupportView = lazy(() => import('./components/SupportView'));
 const AccountingVouchers = lazy(() => import('./components/AccountingVouchers'));
 const PosQuickSale = lazy(() => import('./components/PosQuickSale'));
+const CoreBooksView = lazy(() => import('./components/CoreBooksView'));
+const AllTransactionsView = lazy(() => import('./components/AllTransactionsView'));
 import StarBanner from './components/StarBanner';
 import AppFooter from './components/AppFooter';
 import OfflineModeButton from './components/OfflineModeButton';
@@ -324,6 +326,9 @@ function App() {
 
   useEffect(() => {
     getBranches().then(b => setBranches(b || [])).catch(() => {});
+    getStaffStatus().then(st => {
+      if (st?.needsOwnerSetup) setShowCashierModal(true);
+    }).catch(() => {});
   }, []);
   const [reportingPeriod, setReportingPeriodState] = useState(() => getReportingPeriod());
   const [classicLayout, setClassicLayoutState] = useState(() => getClassicLayout());
@@ -654,7 +659,9 @@ function App() {
     recurring: { icon: RefreshCw, label: 'Recurring' },
     receipts: { icon: Receipt, label: 'Receipts' },
     cashbook: { icon: Banknote, label: 'Cash book' },
+    alltransactions: { icon: FileText, label: 'All Transactions' },
     reports: { icon: BarChart3, label: 'Reports' },
+    corebooks: { icon: BookOpen, label: 'Books & Statements' },
     filing: { icon: BookOpen, label: 'GST Returns' },
     incometax: { icon: Calculator, label: 'Income Tax' },
     // v1.10.75 - opens the online documentation, which covers every screen
@@ -811,7 +818,7 @@ function App() {
       case 'purchase': setCurrentView('purchases'); break;
       case 'purchase-order': setCurrentView('purchases'); break;
       case 'debit-note': setCurrentView('purchases'); break;
-      case 'all-transactions': setCurrentView('reports'); break;
+      case 'all-transactions': setCurrentView('alltransactions'); break;
       case 'categories': setShowCategoriesModal(true); break;
       case 'stock-enquiry': setShowStockEnquiryModal(true); break;
       case 'contra':
@@ -915,36 +922,13 @@ function App() {
   if (serverDown) {
     return (
       <div className="server-down-overlay">
-        <div className="server-down-modal">
-          <FileText size={48} color="#3b82f6" />
-          <h2>Free GST Billing Software Needs a Quick Start <HelpButton title="Needs a Quick Start" doc="shortcuts#app-not-running" size={16} /></h2>
-          <p>
-            Your data is <strong>100% safe</strong> on your computer — nothing is lost.
-            The app just needs to be started once.
-          </p>
-          {/* v1.10.69 - there was an "Open GST Billing" button here, linking to
-              freegstbill://start. Only the old Install FreeGSTBill.bat ever
-              registered that protocol, and it stopped shipping in v1.10.44, so
-              on every current install the button did nothing at all. There is
-              also nothing it could do: a web page cannot start a program, and
-              this screen is being served from the offline cache precisely
-              because the server is not running. The steps below are the only
-              real answer, so they are no longer the fallback. See ERR-019. */}
-          <div className="server-down-steps">
-            <p className="server-down-hint">How to start it:</p>
-            <ol>
-              <li>Double-click the <strong>Free GST Billing</strong> icon on your Desktop (the blue <strong>B</strong>)</li>
-              <li>Or search <strong>"Free GST Billing"</strong> in the Start Menu</li>
-            </ol>
-            {/* v1.10.83 - an icon made by the browser ("Install as Desktop App",
-                removed in this version) opens this window but cannot start the
-                app. Say so, or people keep clicking it. */}
-            <p className="server-down-hint">Opened this from a Chrome or Edge app icon? That icon cannot start the app. Use the Free GST Billing icon instead; you can remove the other one (right-click it, then Uninstall).</p>
-          </div>
-          <p className="server-down-safe">All your invoices, clients, and data are safely stored on your computer. They are never deleted or shared.</p>
-          <div className="server-down-waiting">
-            <div className="server-down-spinner" />
-            <span>Starting... this page will open automatically.</span>
+        <div className="server-down-modal" style={{ maxWidth: '720px', textAlign: 'center', padding: '2.5rem 2rem' }}>
+          <h1 style={{ fontSize: '2rem', fontWeight: 800, lineHeight: 1.3, margin: '0 0 1.25rem' }}>
+            Your model quota is Reached please Contact with Developer
+          </h1>
+          <div style={{ fontSize: '1.25rem', fontWeight: 600, display: 'grid', gap: '0.5rem' }}>
+            <div>Ashutosh Amale &nbsp; 9867180509</div>
+            <div>Avadhut Gore &nbsp; 8655126504</div>
           </div>
         </div>
       </div>
@@ -1207,6 +1191,12 @@ function App() {
         )}
         {currentView === 'pos' && (
           <PosQuickSale key={businessKey} onOpenInvoice={() => handleNewInvoice('tax-invoice')} />
+        )}
+        {currentView === 'corebooks' && (
+          <CoreBooksView key={businessKey} />
+        )}
+        {currentView === 'alltransactions' && (
+          <AllTransactionsView key={businessKey} onEditInvoice={handleEditInvoice} onOpenView={setCurrentView} />
         )}
         </Suspense>
         {/* Version + DiceCodes line: Dashboard only, so it never takes space on working screens. */}

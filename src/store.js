@@ -26,10 +26,12 @@ const logApiProblem = (options, url, status, message) => {
 
 async function apiFetch(url, options = {}) {
   let res;
+  const token = typeof localStorage !== 'undefined' ? getStaffToken() : '';
+  const authHeader = token ? { Authorization: `Bearer ${token}` } : {};
   try {
     res = await fetch(url, {
-      headers: { 'Content-Type': 'application/json' },
       ...options,
+      headers: { 'Content-Type': 'application/json', ...authHeader, ...(options.headers || {}) },
     });
   } catch (e) {
     logApiProblem(options, url, 0, e?.message || 'Network error');
@@ -1055,16 +1057,38 @@ export const BRANCH_CHANGED_EVENT = 'fgsb:branch-changed';
 export const STAFF_CHANGED_EVENT = 'fgsb:staff-changed';
 const ACTIVE_BRANCH_KEY = 'gst_activeBranchId';
 const ACTIVE_STAFF_KEY = 'gst_activeStaff';
+const STAFF_TOKEN_KEY = 'gst_staffToken';
 const CUSTOMER_GROUPS_KEY = 'gst_customerGroups';
+
+export const getStaffToken = () => {
+  try { return localStorage.getItem(STAFF_TOKEN_KEY) || ''; } catch { return ''; }
+};
+export const setStaffToken = (token) => {
+  try { localStorage.setItem(STAFF_TOKEN_KEY, token || ''); } catch { /* ignore */ }
+  return token || '';
+};
 
 export const getBranches = () => apiFetch(`${API}/branches`);
 export const saveBranch = (branch) => apiFetch(`${API}/branches`, { method: 'POST', body: JSON.stringify(branch) });
 export const getStockTransfers = () => apiFetch(`${API}/stock-transfers`);
 export const saveStockTransfer = (transfer) => apiFetch(`${API}/stock-transfers`, { method: 'POST', body: JSON.stringify(transfer) });
 export const getStaffList = () => apiFetch(`${API}/staff`);
+export const getStaffStatus = () => apiFetch(`${API}/staff/status`);
+export const setupOwnerPin = (name, pin, seriesPrefix = 'OWN') =>
+  apiFetch(`${API}/staff/setup-owner`, { method: 'POST', body: JSON.stringify({ name, pin, seriesPrefix }) });
+export const verifyStaffPin = (pin) =>
+  apiFetch(`${API}/staff/verify-pin`, { method: 'POST', body: JSON.stringify({ pin }) });
 export const saveStaffMember = (staff) => apiFetch(`${API}/staff`, { method: 'POST', body: JSON.stringify(staff) });
 export const getGiftCards = () => apiFetch(`${API}/gift-cards`);
 export const saveGiftCard = (card) => apiFetch(`${API}/gift-cards`, { method: 'POST', body: JSON.stringify(card) });
+
+export const getTrialBalanceData = (params = '') => apiFetch(`${API}/books/trial-balance${params}`);
+export const getFinancialStatementsData = (params = '') => apiFetch(`${API}/books/statements${params}`);
+export const getDayBookData = (params = '') => apiFetch(`${API}/books/daybook${params}`);
+export const getAccountLedgerData = (account) => apiFetch(`${API}/books/ledger?account=${encodeURIComponent(account || '')}`);
+export const verifyBooksData = () => apiFetch(`${API}/books/verify`);
+export const getAuditLogData = () => apiFetch(`${API}/books/audit-log`);
+export const getSyncPending = () => apiFetch(`${API}/sync/pending`);
 
 export const getActiveBranchId = () => {
   try { return localStorage.getItem(ACTIVE_BRANCH_KEY) || 'all'; } catch { return 'all'; }
@@ -1093,4 +1117,23 @@ export const getCustomerGroups = () => {
 };
 export const saveCustomerGroups = (groups) => {
   try { localStorage.setItem(CUSTOMER_GROUPS_KEY, JSON.stringify(groups || [])); } catch { /* ignore */ }
+};
+
+const LOYALTY_RULES_KEY = 'gst_loyaltyRules';
+const GIFT_CARD_RULES_KEY = 'gst_giftCardRules';
+export const getLoyaltyRules = () => {
+  try {
+    return JSON.parse(localStorage.getItem(LOYALTY_RULES_KEY) || 'null') || { rupeesPerPoint: 100, rupeePerPoint: 1, expiryDays: 365 };
+  } catch { return { rupeesPerPoint: 100, rupeePerPoint: 1, expiryDays: 365 }; }
+};
+export const saveLoyaltyRules = (rules) => {
+  try { localStorage.setItem(LOYALTY_RULES_KEY, JSON.stringify(rules || {})); } catch { /* ignore */ }
+};
+export const getGiftCardRules = () => {
+  try {
+    return JSON.parse(localStorage.getItem(GIFT_CARD_RULES_KEY) || 'null') || { validityDays: 365, minAmount: 100, maxAmount: 25000 };
+  } catch { return { validityDays: 365, minAmount: 100, maxAmount: 25000 }; }
+};
+export const saveGiftCardRules = (rules) => {
+  try { localStorage.setItem(GIFT_CARD_RULES_KEY, JSON.stringify(rules || {})); } catch { /* ignore */ }
 };

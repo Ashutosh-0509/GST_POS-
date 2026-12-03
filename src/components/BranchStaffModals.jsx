@@ -2,10 +2,10 @@ import { useState, useEffect } from 'react';
 import { X, ArrowLeftRight, CheckCircle, XCircle, PackageCheck, Users, KeyRound, Plus } from 'lucide-react';
 import {
   getBranches, getStockTransfers, saveStockTransfer, getAllProducts,
-  getStaffList, saveStaffMember, setActiveStaff,
+  getStaffList, getStaffStatus, setupOwnerPin, verifyStaffPin, saveStaffMember, setActiveStaff, setStaffToken,
 } from '../store';
 import { validateStockTransfer, transitionTransfer, getBranchStockMap } from '../utils/branches';
-import { STAFF_ROLES, validateStaffMember, findStaffByPin, canApproveTransfer } from '../utils/staffAuth';
+import { STAFF_ROLES, validateStaffMember, canApproveTransfer } from '../utils/staffAuth';
 import { toast } from './Toast';
 
 export function BranchTransferModal({ activeStaff, onClose }) {
@@ -56,16 +56,23 @@ export function BranchTransferModal({ activeStaff, onClose }) {
 
   const handleTransition = async (tr, nextStatus) => {
     let approver = activeStaff;
+    let overrideHeader = {};
     if ((nextStatus === 'approved' || nextStatus === 'rejected') && !canApproveTransfer(approver)) {
-      const byPin = findStaffByPin(staffList, approvalPin);
-      if (!canApproveTransfer(byPin)) {
-        toast('Enter an Owner or Branch Manager PIN above to approve/reject transfers', 'error');
+      try {
+        const res = await verifyStaffPin(approvalPin);
+        if (!canApproveTransfer(res.staff)) {
+          toast('Only Owner or Branch Manager PIN can approve/reject transfers', 'error');
+          return;
+        }
+        approver = res.staff;
+        overrideHeader = { overridePin: approvalPin };
+      } catch {
+        toast('Enter a valid Owner or Branch Manager PIN above to approve/reject transfers', 'error');
         return;
       }
-      approver = byPin;
     }
     try {
-      const updated = transitionTransfer(tr, nextStatus, approver?.name || 'Owner');
+      const updated = { ...transitionTransfer(tr, nextStatus, approver?.name || 'Owner'), ...overrideHeader };
       await saveStockTransfer(updated);
       toast(`Transfer marked ${nextStatus}`, 'success');
       setApprovalPin('');
@@ -182,6 +189,9 @@ export function BranchTransferModal({ activeStaff, onClose }) {
 
 export function CashierSwitchModal({ activeStaff, onSwitch, onClose }) {
   const [staffList, setStaffList] = useState([]);
+  const [needsOwnerSetup, setNeedsOwnerSetup] = useState(false);
+  const [ownerName, setOwnerName] = useState('Owner');
+  const [ownerPin, setOwnerPin] = useState('');
   const [pin, setPin] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState('');
@@ -190,19 +200,39 @@ export function CashierSwitchModal({ activeStaff, onSwitch, onClose }) {
   const [prefix, setPrefix] = useState('');
 
   const load = async () => {
-    const s = await getStaffList().catch(() => []);
+    const [st, s] = await Promise.all([getStaffStatus().catch(() => ({ needsOwnerSetup: false })), getStaffList().catch(() => [])]);
+    setNeedsOwnerSetup(!!st?.needsOwnerSetup);
     setStaffList(s || []);
   };
   useEffect(() => { load(); }, []);
 
-  const handlePinLogin = (e) => {
+  const handleSetupOwner = async (e) => {
     e.preventDefault();
-    const matched = findStaffByPin(staffList, pin);
-    if (!matched) { toast('Invalid staff PIN (default Owner PIN is 0000)', 'error'); return; }
-    setActiveStaff(matched);
-    onSwitch(matched);
-    toast(`Switched to ${matched.name} (${matched.role})`, 'success');
-    onClose();
+    try {
+      const res = await setupOwnerPin(ownerName.trim() || 'Owner', ownerPin.trim());
+      setStaffToken(res.token);
+      setActiveStaff(res.staff);
+      onSwitch(res.staff);
+      toast('Owner PIN configured and hashed!', 'success');
+      setOwnerPin('');
+      await load();
+    } catch (err) {
+      toast(err.message || 'Could not set Owner PIN', 'error');
+    }
+  };
+
+  const handlePinLogin = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await verifyStaffPin(pin);
+      setStaffToken(res.token);
+      setActiveStaff(res.staff);
+      onSwitch(res.staff);
+      toast(`Switched to ${res.staff.name} (${res.staff.role})`, 'success');
+      onClose();
+    } catch {
+      toast('Invalid staff PIN', 'error');
+    }
   };
 
   const handleAddStaff = async (e) => {
@@ -230,10 +260,19 @@ export function CashierSwitchModal({ activeStaff, onSwitch, onClose }) {
           Current user: <strong>{activeStaff?.name || 'Owner'}</strong> ({activeStaff?.role || 'owner'})
         </p>
 
-        <form onSubmit={handlePinLogin} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.85rem' }}>
-          <input type="password" className="input" placeholder="Enter 4-8 digit staff PIN (Owner default: 0000)" value={pin} onChange={e => setPin(e.target.value)} autoFocus required />
-          <button type="submit" className="btn btn-primary btn-sm">Switch</button>
-        </form>
+        {needsOwnerSetup ? (
+          <form onSubmit={handleSetupOwner} className="surface-card" style={{ padding: '0.75rem', marginBottom: '0.85rem', display: 'grid', gap: '0.5rem' }}>
+            <strong style={{ fontSize: '0.85rem' }}>First-Run Security: Set Owner PIN</strong>
+            <input type="text" className="input" placeholder="Owner Name" value={ownerName} onChange={e => setOwnerName(e.target.value)} required />
+            <input type="password" className="input" placeholder="Choose 4-8 digit Owner PIN" value={ownerPin} onChange={e => setOwnerPin(e.target.value)} autoFocus required />
+            <button type="submit" className="btn btn-primary btn-sm">Set Owner PIN</button>
+          </form>
+        ) : (
+          <form onSubmit={handlePinLogin} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.85rem' }}>
+            <input type="password" className="input" placeholder="Enter 4-8 digit staff PIN" value={pin} onChange={e => setPin(e.target.value)} autoFocus required />
+            <button type="submit" className="btn btn-primary btn-sm">Switch</button>
+          </form>
+        )}
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
           <strong style={{ fontSize: '0.82rem' }}>Staff Accounts ({staffList.length})</strong>

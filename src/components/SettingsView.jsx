@@ -23,6 +23,7 @@ import PrivacyInternet from './PrivacyInternet';
 import AppearanceSettings from './AppearanceSettings';
 import PhoneAccessSettings from './PhoneAccessSettings';
 import CostCentreSettings from './CostCentreSettings';
+import OfferRulesSettings from './OfferRulesSettings';
 import { BusinessTypePanel, FeaturesPanel, useFeatureDraft } from './FeatureSettings';
 import { rekeyCentres } from '../utils/costCentres';
 import InvoiceNumberSettings from './InvoiceNumberSettings';
@@ -47,7 +48,7 @@ import ComboInput from './ComboInput';
 const SETTINGS_TABS = [
   ['tab-company',  'Company',            ['section-biztype', 'section-company', 'section-profiles', 'section-terms', 'section-newinvoice']],
   ['tab-print',    'Print & PDF',        ['section-print', 'section-region']],
-  ['tab-features', 'Features',           ['section-modules', 'section-costcentres', 'section-stock']],
+  ['tab-features', 'Features',           ['section-modules', 'section-costcentres', 'section-offers', 'section-stock']],
   ['tab-privacy',  'Privacy & Security', ['section-lock', 'section-phone', 'section-privacy']],
   // v1.10.86 - with the Control Panel's backup ZIP buttons (section-backupzip).
   ['tab-data',     'Data & Backups',     ['section-backups', 'section-backupzip', 'section-books', 'section-cloud', 'section-data']],
@@ -1052,6 +1053,7 @@ export default function SettingsView({ onSaved }) {
       {isModuleEnabled('costCentres', features.saved.modules) && (
         <div id="section-costcentres" style={{ order: 5 }}><CostCentreSettings profile={activeBusiness} /></div>
       )}
+      <div id="section-offers" style={{ order: 6 }}><OfferRulesSettings /></div>
 
       {/* ---- Region Preference ---- */}
       <div id="section-region" className="glass-panel p-6 mb-6" style={{ order: 7 }}>

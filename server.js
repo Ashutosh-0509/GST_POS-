@@ -18,8 +18,13 @@ import { redact } from './src/utils/errorReport.js';
 import { validateCashEntry, cleanCashEntry } from './src/utils/cashBook.js';
 import { validateVoucher, cleanVoucher } from './src/utils/accountingVouchers.js';
 import { DEFAULT_BRANCHES, validateBranch, validateStockTransfer } from './src/utils/branches.js';
-import { DEFAULT_STAFF, validateStaffMember } from './src/utils/staffAuth.js';
+import { DEFAULT_STAFF, validateStaffMember, sanitizeStaff, canApproveTransfer, canCancelOrDeleteBill, checkDiscountAllowed, maxDiscountForStaff } from './src/utils/staffAuth.js';
 import { validateGiftCard } from './src/utils/loyaltyAndOffers.js';
+import { resolveDbKey, openEncryptedDb, migrateJsonDirToSqlite, upsertRecord, postBillAtomic, deleteBillAtomic, verifyBooksInvariants, writeAuditLog, getTrialBalance } from './src/db/sqliteStore.js';
+import { hashPin, verifyPinHash, setSessionSecret, issueSessionToken, verifySessionToken } from './src/db/pinCrypto.js';
+import { loadOrCreateSecrets } from './src/db/dpapiKeyStore.js';
+import { buildBillLedgerEntries, computeFinancialStatements } from './src/utils/coreBooks.js';
+import { uuidv7, makeHlc, enqueueChange, getPendingChanges, applySyncBatch, markChangesSynced, isVisibleToBranchScope } from './src/utils/syncEngine.js';
 import { validatePurchasePayments } from './src/utils/purchasePayments.js';
 import { templateTotals, templateItems, clientYearToDate, nextCounterValue, startFor, numberSeriesFor, counterKeyFor, formatDocNumber, businessKeyOf, getFinancialYearLabel, INVOICE_TYPES, withNewActSections } from './src/utils.js';
 import { resolveAppHome } from './src/utils/appHome.js';
@@ -52,6 +57,40 @@ try {
   process.exit(1);
 }
 const DATA_DIR = path.join(APP_HOME, 'data');
+const DB_PATH = path.join(DATA_DIR, 'books.db');
+const _secrets = loadOrCreateSecrets(DATA_DIR);
+setSessionSecret(_secrets.sessionSecret);
+const db = openEncryptedDb(DB_PATH, _secrets.dbKey);
+try { migrateJsonDirToSqlite(DATA_DIR, db); } catch { /* first-run or already migrated */ }
+const DEVICE_ID_PATH = path.join(DATA_DIR, 'device-id.txt');
+const DEVICE_ID = (() => {
+  try {
+    if (fs.existsSync(DEVICE_ID_PATH)) return fs.readFileSync(DEVICE_ID_PATH, 'utf8').trim();
+    const id = uuidv7();
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(DEVICE_ID_PATH, id, 'utf8');
+    return id;
+  } catch { return 'local-device'; }
+})();
+
+function getStaffRecords() {
+  return readAllFromDir('staff');
+}
+function resolveActingStaff(req) {
+  const list = getStaffRecords();
+  if (list.length === 0) return null; // Not yet configured
+  const overridePin = req.headers['x-override-pin'] || req.body?.overridePin || req.query?.overridePin;
+  if (overridePin) {
+    const byPin = list.find(s => s.pinHash ? verifyPinHash(overridePin, s.pinHash) : (s.pin && s.pin === String(overridePin).trim()));
+    if (byPin) return byPin;
+  }
+  const authHeader = String(req.headers.authorization || '');
+  if (authHeader.startsWith('Bearer ')) {
+    const claims = verifySessionToken(authHeader.slice(7).trim());
+    if (claims?.id) return list.find(s => s.id === claims.id) || null;
+  }
+  return null;
+}
 // v1.10.84 - a copy installed by the Windows Setup (installer/free-gst-billing.iss
 // writes this file) updates with the new Setup, never with update-windows.ps1.
 // In the Setup's test mode the file also names the test folder.
@@ -508,6 +547,7 @@ app.post('/api/bills', (req, res) => {
   const bill = req.body;
   if (!bill || !bill.id) return res.status(400).json({ error: 'Bill must have an id' });
   const filePath = path.join(DATA_DIR, 'bills', safeFileName(bill.id) + '.json');
+  if (!fs.existsSync(path.dirname(filePath))) makeDir(path.dirname(filePath));
 
   // Dupe-check: the invoice-number field is free-text on the client, so a
   // typo (INV/2026/0007 typed again for a fresh bill) would silently
@@ -521,7 +561,50 @@ app.post('/api/bills', (req, res) => {
       invoiceNumber: bill.id,
     });
   }
+  // Backend RBAC: enforce discount limit when staff accounts are configured
+  const staffRecords = getStaffRecords();
+  const actingStaff = resolveActingStaff(req);
+  if (staffRecords.length > 0 && actingStaff) {
+    const maxLineDisc = (bill.items || []).reduce((m, it) => Math.max(m, Number(it?.discountPct) || 0), Number(bill.billDiscountPct) || 0);
+    if (!checkDiscountAllowed(actingStaff, maxLineDisc)) {
+      return res.status(403).json({
+        error: `Discount ${maxLineDisc}% exceeds ${actingStaff.role} limit (${maxDiscountForStaff(actingStaff)}%). Manager/Owner PIN required.`,
+        code: 'discount-forbidden',
+      });
+    }
+  }
+
+  const oldBill = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   writeJSON(filePath, bill);
+  invalidateCache('bills');
+  try {
+    const entries = bill.cancelled ? [] : buildBillLedgerEntries(bill);
+    const sign = bill.invoiceType === 'credit-note' ? 1 : -1;
+    const stockMovements = bill.cancelled ? [] : (bill.items || [])
+      .filter(it => it?.productId || it?.name)
+      .map(it => ({
+        id: `${bill.id}_sm_${it.productId || it.name}`,
+        itemId: it.productId || it.name,
+        branchId: bill.branchId || 'br_1',
+        qty: sign * (Number(it.qty) || 0),
+        costPerUnit: Number(it.rate) || 0,
+        voucherId: bill.id,
+        reason: bill.invoiceType === 'credit-note' ? 'sales-return' : 'sale',
+        at: bill.createdAt || new Date().toISOString(),
+      }));
+    postBillAtomic(db, {
+      bill,
+      ledgerEntries: entries,
+      stockMovements,
+      actor: actingStaff,
+      oldBill,
+      changeId: uuidv7(),
+      hlc: makeHlc(Date.now(), 0, DEVICE_ID),
+      deviceId: DEVICE_ID,
+    });
+  } catch (err) {
+    console.error('SQLite bill atomic warning:', err.message);
+  }
   res.json({ success: true });
 });
 
@@ -555,6 +638,17 @@ function findCreditDependents(billId) {
 }
 
 app.delete('/api/bills/:id', (req, res) => {
+  // Backend RBAC: cashiers cannot cancel/delete bills once staff roles are configured
+  const staffRecords = getStaffRecords();
+  const actingStaff = resolveActingStaff(req);
+  if (staffRecords.length > 0) {
+    if (!canCancelOrDeleteBill(actingStaff)) {
+      return res.status(403).json({
+        error: 'Only Owner or Branch Manager can delete or cancel a bill.',
+        code: 'forbidden-role',
+      });
+    }
+  }
   // v1.9.5 — soft delete: move to data/trash/ instead of unlinking so
   // users can restore within 30 days. Query ?permanent=1 skips trash and
   // deletes forever (used by the Trash bin UI's "Delete forever" action).
@@ -576,8 +670,15 @@ app.delete('/api/bills/:id', (req, res) => {
       });
     }
   }
+  const oldBill = readJSON(filePath, null);
+  const lockCfg = readJSON(path.join(DATA_DIR, 'period-lock.json'), null);
+  const billDate = oldBill?.details?.invoiceDate || oldBill?.date || '';
+  if (lockCfg?.upTo && billDate && isLockDate(billDate, lockCfg.upTo)) {
+    return res.status(423).json({ error: lockProblem(billDate, lockCfg.upTo), code: 'period-locked' });
+  }
   if (req.query.permanent === '1') {
     try { fs.unlinkSync(filePath); } catch { /* ignore */ }
+    try { deleteBillAtomic(db, { billId: req.params.id, actor: actingStaff, oldBill, changeId: uuidv7(), hlc: makeHlc(Date.now(), 0, DEVICE_ID), deviceId: DEVICE_ID }); } catch { /* ignore */ }
     invalidateCache('bills');
     return res.json({ success: true, permanent: true });
   }
@@ -589,6 +690,7 @@ app.delete('/api/bills/:id', (req, res) => {
     // date (30 days, purgeOldTrash) - an invoice last changed 40 days ago was
     // gone at the next start. Its time in the Trash starts now.
     try { const now = new Date(); fs.utimesSync(path.join(trashDir, fname), now, now); } catch { /* the date only */ }
+    try { deleteBillAtomic(db, { billId: req.params.id, actor: actingStaff, oldBill, changeId: uuidv7(), hlc: makeHlc(Date.now(), 0, DEVICE_ID), deviceId: DEVICE_ID }); } catch { /* ignore */ }
     // The list must not serve the moved bill from cache for 5 more seconds.
     invalidateCache('bills');
     res.json({ success: true, trashed: true });
@@ -1132,6 +1234,13 @@ app.get('/api/stock-transfers', (req, res) => {
 app.post('/api/stock-transfers', (req, res) => {
   const problem = validateStockTransfer(req.body);
   if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
+  const nextStatus = req.body.status || 'requested';
+  if ((nextStatus === 'approved' || nextStatus === 'rejected') && getStaffRecords().length > 0) {
+    const acting = resolveActingStaff(req);
+    if (!canApproveTransfer(acting)) {
+      return res.status(403).json({ error: 'Only Owner or Branch Manager can approve/reject stock transfers.', code: 'forbidden-role' });
+    }
+  }
   const id = String(req.body.id || '').trim() || `tr_${Date.now().toString(36)}`;
   const transfer = {
     status: 'requested',
@@ -1141,37 +1250,203 @@ app.post('/api/stock-transfers', (req, res) => {
     updatedAt: new Date().toISOString(),
   };
   const dir = path.join(DATA_DIR, 'stock-transfers');
+  if (!fs.existsSync(dir)) makeDir(dir);
   const filePath = path.join(dir, safeFileName(id) + '.json');
   if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
   try {
     writeJSON(filePath, transfer);
+    upsertRecord(db, 'stock-transfers', id, transfer);
+    enqueueChange(db, { tableName: 'stock-transfers', rowId: id, op: 'upsert', payload: transfer, deviceId: DEVICE_ID });
     res.json({ success: true, id, transfer });
   } catch (err) {
     errRes(res, 500, 'server-error', err);
   }
 });
 
-// Staff / Shared-PC Quick Cashier Switcher
+// Staff / Shared-PC Quick Cashier Switcher (scrypt-hashed PINs, no default 0000)
+app.get('/api/staff/status', (req, res) => {
+  const list = getStaffRecords();
+  res.json({ needsOwnerSetup: list.length === 0, count: list.length });
+});
+
+app.post('/api/staff/setup-owner', (req, res) => {
+  const existing = getStaffRecords();
+  if (existing.length > 0) {
+    return res.status(409).json({ error: 'Owner account is already set up', code: 'already-setup' });
+  }
+  const name = String(req.body?.name || 'Owner').trim();
+  const pin = String(req.body?.pin || '').trim();
+  const problem = validateStaffMember({ name, role: 'owner', pin });
+  if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
+  const id = `st_owner_${Date.now().toString(36)}`;
+  const owner = {
+    id,
+    name,
+    role: 'owner',
+    branchId: '',
+    seriesPrefix: String(req.body?.seriesPrefix || 'OWN').trim().toUpperCase(),
+    pinHash: hashPin(pin),
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  const dir = path.join(DATA_DIR, 'staff');
+  if (!fs.existsSync(dir)) makeDir(dir);
+  const filePath = path.join(dir, safeFileName(id) + '.json');
+  writeJSON(filePath, owner);
+  invalidateCache('staff');
+  upsertRecord(db, 'staff', id, owner);
+  res.json({ success: true, staff: sanitizeStaff(owner), token: issueSessionToken(owner) });
+});
+
+const PIN_MAX_TRIES = 5;
+const PIN_LOCK_MS = 5 * 60 * 1000;
+const pinAttempts = new Map();
+
+function pinDeviceKey(req) {
+  return String(req.headers['x-device-id'] || req.ip || 'local').trim();
+}
+
+app.post('/api/staff/verify-pin', (req, res) => {
+  const devKey = pinDeviceKey(req);
+  const state = pinAttempts.get(devKey) || { count: 0, lockedUntil: 0 };
+  const now = Date.now();
+  if (state.lockedUntil > now) {
+    const retryAfterSec = Math.ceil((state.lockedUntil - now) / 1000);
+    return res.status(429).json({
+      error: `Too many wrong PIN attempts. Locked for ${Math.ceil(retryAfterSec / 60)} minute(s).`,
+      code: 'pin-locked',
+      retryAfterSec,
+    });
+  }
+
+  const pin = String(req.body?.pin || '').trim();
+  const list = getStaffRecords();
+  const matched = list.find(s => (s.pinHash ? verifyPinHash(pin, s.pinHash) : (s.pin && s.pin === pin)));
+  if (!matched) {
+    const nextCount = (state.lockedUntil && state.lockedUntil <= now ? 0 : state.count) + 1;
+    const lockedUntil = nextCount >= PIN_MAX_TRIES ? now + PIN_LOCK_MS : 0;
+    pinAttempts.set(devKey, { count: nextCount, lockedUntil });
+    try {
+      writeAuditLog(db, {
+        action: lockedUntil ? 'pin-locked' : 'pin-failed',
+        entityType: 'staff-auth',
+        entityId: devKey,
+        actorName: devKey,
+        newVal: { attempts: nextCount, lockedUntil },
+      });
+    } catch { /* ignore */ }
+    if (lockedUntil) {
+      return res.status(429).json({
+        error: 'Too many wrong PIN attempts (5/5). Device locked for 5 minutes.',
+        code: 'pin-locked',
+        retryAfterSec: 300,
+      });
+    }
+    return res.status(401).json({ error: 'Invalid staff PIN', code: 'invalid-pin', attemptsRemaining: PIN_MAX_TRIES - nextCount });
+  }
+  pinAttempts.delete(devKey);
+  res.json({ success: true, staff: sanitizeStaff(matched), token: issueSessionToken(matched) });
+});
+
 app.get('/api/staff', (req, res) => {
-  const list = readAllFromDir('staff');
+  const list = getStaffRecords();
   if (list.length === 0) return res.json(DEFAULT_STAFF);
-  res.json(list);
+  res.json(list.map(sanitizeStaff));
 });
 
 app.post('/api/staff', (req, res) => {
+  const existing = getStaffRecords();
+  if (existing.length > 0) {
+    const acting = resolveActingStaff(req);
+    if (!canApproveTransfer(acting)) {
+      return res.status(403).json({ error: 'Only Owner or Branch Manager can manage staff accounts.', code: 'forbidden-role' });
+    }
+  }
   const problem = validateStaffMember(req.body);
   if (problem) return res.status(400).json({ error: problem, code: 'bad-request' });
   const id = String(req.body.id || '').trim() || `st_${Date.now().toString(36)}`;
-  const staff = { ...req.body, id, updatedAt: new Date().toISOString() };
+  const { pin, ...rest } = req.body;
+  const staff = {
+    ...rest,
+    id,
+    pinHash: hashPin(pin),
+    updatedAt: new Date().toISOString(),
+  };
   const dir = path.join(DATA_DIR, 'staff');
+  if (!fs.existsSync(dir)) makeDir(dir);
   const filePath = path.join(dir, safeFileName(id) + '.json');
   if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
   try {
     writeJSON(filePath, staff);
-    res.json({ success: true, id, staff });
+    invalidateCache('staff');
+    upsertRecord(db, 'staff', id, staff);
+    res.json({ success: true, id, staff: sanitizeStaff(staff) });
   } catch (err) {
     errRes(res, 500, 'server-error', err);
   }
+});
+
+// Core Books & Financial Statements (Trial Balance, P&L, Balance Sheet, Day Book, Ledger)
+app.get('/api/books/trial-balance', (req, res) => {
+  const tb = getTrialBalance(db, { from: req.query.from || '', to: req.query.to || '', branchId: req.query.branchId || '' });
+  res.json(tb);
+});
+
+app.get('/api/books/statements', (req, res) => {
+  const tb = getTrialBalance(db, { from: req.query.from || '', to: req.query.to || '', branchId: req.query.branchId || '' });
+  res.json({ trialBalance: tb, ...computeFinancialStatements(tb.rows) });
+});
+
+app.get('/api/books/daybook', (req, res) => {
+  const rows = db.prepare('SELECT * FROM ledger_entries WHERE (? = \'\' OR date >= ?) AND (? = \'\' OR date <= ?) ORDER BY date DESC, created_at DESC LIMIT 500')
+    .all(req.query.from || '', req.query.from || '', req.query.to || '', req.query.to || '');
+  res.json(rows);
+});
+
+app.get('/api/books/ledger', (req, res) => {
+  const account = String(req.query.account || '').trim();
+  if (!account) return res.json([]);
+  const rows = db.prepare('SELECT * FROM ledger_entries WHERE account_name = ? ORDER BY date ASC, created_at ASC')
+    .all(account);
+  res.json(rows);
+});
+
+app.get('/api/books/verify', (req, res) => {
+  res.json(verifyBooksInvariants(db));
+});
+
+app.get('/api/books/audit-log', (req, res) => {
+  const rows = db.prepare('SELECT * FROM audit_log ORDER BY at DESC LIMIT 200').all();
+  res.json(rows);
+});
+
+// Offline-First Sync Engine (BUILD_SPEC 4.4)
+app.get('/api/sync/pending', (req, res) => {
+  const rows = getPendingChanges(db, Number(req.query.limit) || 500);
+  res.json({ deviceId: DEVICE_ID, pendingCount: rows.length, changes: rows });
+});
+
+app.post('/api/sync/push', (req, res) => {
+  try {
+    const result = applySyncBatch(db, req.body || {});
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err.message, code: 'sync-error' });
+  }
+});
+
+app.post('/api/sync/ack', (req, res) => {
+  const count = markChangesSynced(db, Array.isArray(req.body?.ids) ? req.body.ids : []);
+  res.json({ success: true, acked: count });
+});
+
+app.get('/api/sync/pull', (req, res) => {
+  const sinceSeq = Number(req.query.sinceSeq) || 0;
+  const role = String(req.query.role || 'cashier');
+  const branchId = String(req.query.branchId || '');
+  const rows = db.prepare('SELECT * FROM change_log WHERE seq > ? ORDER BY seq ASC LIMIT 500').all(sinceSeq);
+  const filtered = rows.filter(r => isVisibleToBranchScope(r, { role, branchId }));
+  res.json({ changes: filtered, nextSeq: rows.length ? rows[rows.length - 1].seq : sinceSeq });
 });
 
 // Gift Cards & Shopping Vouchers

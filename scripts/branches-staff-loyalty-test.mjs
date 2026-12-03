@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { DEFAULT_BRANCHES, validateStockTransfer, transitionTransfer, getBranchStockMap } from '../src/utils/branches.js';
-import { canApproveTransfer, findStaffByPin, validateStaffMember } from '../src/utils/staffAuth.js';
+import { canApproveTransfer, canCancelOrDeleteBill, checkDiscountAllowed, validateStaffMember } from '../src/utils/staffAuth.js';
 import {
   DEFAULT_CUSTOMER_GROUPS, groupDiscountForClient, computeEarnedPoints,
   computeRedeemValue, redeemGiftCardBalance, getCustomerPurchaseHistory,
@@ -21,7 +21,9 @@ assert.equal(stockMap.br_2, 5);
 assert.equal(validateStaffMember({ name: 'Kiran', role: 'cashier', pin: '1234' }), '');
 assert.equal(canApproveTransfer({ role: 'owner' }), true);
 assert.equal(canApproveTransfer({ role: 'cashier' }), false);
-assert.equal(findStaffByPin([{ name: 'Kiran', pin: '1234' }], '1234')?.name, 'Kiran');
+assert.equal(canCancelOrDeleteBill({ role: 'cashier' }), false);
+assert.equal(checkDiscountAllowed({ role: 'cashier' }, 30), false);
+assert.equal(checkDiscountAllowed({ role: 'cashier' }, 10), true);
 
 // 3. Loyalty, Gift Cards, Groups & Purchase History
 assert.equal(groupDiscountForClient({ customerGroupId: 'vip' }, DEFAULT_CUSTOMER_GROUPS), 10);
