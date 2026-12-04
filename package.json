@@ -116,6 +116,7 @@
   "build": {
     "appId": "com.billbookpro.gstpos",
     "productName": "Billbook Pro",
+    "npmRebuild": false,
     "directories": {
       "output": "release-build"
     },

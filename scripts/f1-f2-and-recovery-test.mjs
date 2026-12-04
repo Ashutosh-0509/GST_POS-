@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { visibleItemFields } from '../src/utils/companyToggles.js';
 
 function startInstance(homeDir, ksDir, port) {
   fs.mkdirSync(path.join(homeDir, 'data'), { recursive: true });
@@ -54,10 +55,10 @@ let proc2 = null;
 try {
   await waitUp(base1);
 
-  // 1. Setup Owner -> get one-time recoveryCode; verify RESET-PIN is disabled
+  // 1. Setup Owner -> get one-time recoveryCode (>=16 hex chars); verify RESET-PIN is disabled
   const setup = await api(base1, '/api/staff/setup-owner', { method: 'POST', body: JSON.stringify({ name: 'Owner', pin: '4321' }) });
   assert.equal(setup.status, 200);
-  assert.ok(setup.body.recoveryCode?.startsWith('REC-'));
+  assert.match(setup.body.recoveryCode || '', /^REC-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
   let ownerTok = setup.body.token;
 
   fs.writeFileSync(path.join(home1, 'RESET-PIN'), '');
@@ -66,6 +67,24 @@ try {
   const lockCheck = await api(base1, '/api/staff/status');
   assert.equal(lockCheck.body.needsOwnerSetup, false);
 
+  // Localhost-only guard on admin endpoints (simulate LAN/proxy header)
+  for (const [method, url] of [
+    ['GET', '/api/books/recovery-key'],
+    ['POST', '/api/books/restore-with-key'],
+    ['POST', '/api/backups/2026-12-04/restore'],
+    ['POST', '/api/staff/setup-owner'],
+    ['POST', '/api/staff/recover-owner'],
+    ['GET', '/api/staff'],
+  ]) {
+    const lanRes = await api(base1, url, {
+      method,
+      headers: { Authorization: `Bearer ${ownerTok}`, 'x-forwarded-for': '192.168.1.50' },
+      body: method === 'POST' ? JSON.stringify({}) : undefined,
+    });
+    assert.equal(lanRes.status, 403, `${method} ${url} should reject non-localhost`);
+    assert.equal(lanRes.body.code, 'localhost-only');
+  }
+
   // Recover Owner PIN with one-time recovery code
   const rec = await api(base1, '/api/staff/recover-owner', {
     method: 'POST',
@@ -73,7 +92,25 @@ try {
   });
   assert.equal(rec.status, 200);
   assert.ok(rec.body.nextRecoveryCode && rec.body.nextRecoveryCode !== setup.body.recoveryCode);
+  assert.match(rec.body.nextRecoveryCode, /^REC-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
   ownerTok = rec.body.token;
+
+  // 5 wrong recovery tries -> lockout (429 recovery-locked) & audited
+  for (let i = 0; i < 4; i += 1) {
+    const bad = await api(base1, '/api/staff/recover-owner', {
+      method: 'POST',
+      body: JSON.stringify({ recoveryCode: 'REC-0000-0000-0000-0000', newPin: '9999' }),
+    });
+    assert.equal(bad.status, 401);
+  }
+  const locked = await api(base1, '/api/staff/recover-owner', {
+    method: 'POST',
+    body: JSON.stringify({ recoveryCode: 'REC-0000-0000-0000-0000', newPin: '9999' }),
+  });
+  assert.equal(locked.status, 429);
+  assert.equal(locked.body.code, 'recovery-locked');
+  const auditRes = await api(base1, '/api/books/audit-log');
+  assert.ok((auditRes.body || []).some((e) => e.action === 'recovery-locked'));
 
   // Cashier cannot export recovery key
   await api(base1, '/api/staff', {
@@ -121,10 +158,25 @@ try {
   const verifyAfterBkp = await api(base1, '/api/books/verify');
   assert.equal(verifyAfterBkp.body.ok, true);
 
-  // 4. DPAPI Key Recovery on a second machine/profile (home2 + ks2)
-  const expKey = await api(base1, '/api/books/recovery-key', { headers: { Authorization: `Bearer ${ownerTok}` } });
+  // 4. DPAPI Key Recovery on a second machine/profile (home2 + ks2) + Step-up Owner PIN
+  const noStepUp = await api(base1, '/api/books/recovery-key', { headers: { Authorization: `Bearer ${ownerTok}` } });
+  assert.equal(noStepUp.status, 401);
+  assert.equal(noStepUp.body.code, 'step-up-required');
+
+  const wrongStepUp = await api(base1, '/api/books/recovery-key', { headers: { Authorization: `Bearer ${ownerTok}`, 'x-owner-pin': '0000' } });
+  assert.equal(wrongStepUp.status, 401);
+
+  const expKey = await api(base1, '/api/books/recovery-key', { headers: { Authorization: `Bearer ${ownerTok}`, 'x-owner-pin': '5678' } });
   assert.equal(expKey.status, 200);
   const dbBase64 = fs.readFileSync(path.join(home1, 'data', 'books.db')).toString('base64');
+
+  const restoreNoStepUp = await api(base1, '/api/books/restore-with-key', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${ownerTok}` },
+    body: JSON.stringify({ dbKey: expKey.body.dbKey, dbBase64 }),
+  });
+  assert.equal(restoreNoStepUp.status, 401);
+  assert.equal(restoreNoStepUp.body.code, 'step-up-required');
 
   proc2 = startInstance(home2, ks2, port2);
   await waitUp(base2);
@@ -143,6 +195,20 @@ try {
   assert.equal(samp.status, 200);
   assert.equal(samp.body.itemCount, 20);
   assert.equal(samp.body.billCount, 30);
+
+  // 6. F2 Toggles -> visibleItemFields hides/shows fields
+  assert.deepEqual(visibleItemFields({
+    warehouseEnabled: false,
+    secondaryUnitEnabled: false,
+    batchExpiryEnabled: false,
+    serialNumberEnabled: false,
+  }), { warehouse: false, secondaryUnit: false, batchExpiry: false, serialNumber: false });
+  assert.deepEqual(visibleItemFields({
+    warehouseEnabled: true,
+    secondaryUnitEnabled: true,
+    batchExpiryEnabled: true,
+    serialNumberEnabled: true,
+  }), { warehouse: true, secondaryUnit: true, batchExpiry: true, serialNumber: true });
 
   console.log('f1-f2-and-recovery-test: PASS');
 } finally {

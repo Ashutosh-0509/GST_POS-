@@ -1803,6 +1803,35 @@ export default function SettingsView({ onSaved }) {
       {/* ---- App & updates (v1.10.86: with the Control Panel's cards) ---- */}
       <AppAndUpdates status={appStatus} />
 
+      <div id="section-about" className="glass-panel p-6 mb-6" style={{ order: 9 }}>
+        <h3 className="section-title" style={{ marginTop: 0 }}>About &amp; Licenses</h3>
+        <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>
+          Billbook Pro — Desktop GST Billing, Inventory &amp; Accounting (MIT License).
+        </p>
+        <pre style={{
+          margin: '0 0 0.75rem',
+          padding: '0.75rem',
+          borderRadius: 8,
+          background: 'var(--bg-secondary)',
+          fontSize: '0.74rem',
+          lineHeight: 1.5,
+          whiteSpace: 'pre-wrap',
+          border: '1px solid var(--border-color)',
+        }}>
+{`MIT License
+
+Copyright (c) 2026 DiceCodes (Contact@dicecodes.com)
+Copyright (c) 2026 Billbook Pro Contributors (Desktop, Encrypted SQLite & Accounting Additions)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.`}
+        </pre>
+        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.5 }}>
+          <strong>Third-Party Open-Source Notices:</strong> React (MIT), Vite (MIT), Express (MIT), Electron (MIT), better-sqlite3-multiple-ciphers (MIT), lucide-react (ISC), jsPDF (MIT), Tesseract.js (Apache-2.0).
+        </div>
+      </div>
+
       <div id="section-data" className="glass-panel p-6 mb-6" style={{ order: 10 }}>
         <h3 className="section-title">Data Management <HelpButton title="Data Management: Export and Import Backup" doc="backup#export-import" size={16} style={{ marginLeft: 6 }} /></h3>
 

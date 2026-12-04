@@ -785,16 +785,39 @@ export default function ClientsView({ onEdit, onDuplicate, onNew, onPrint, onNew
   const [showImport, setShowImport] = useState(false);
 
   const handleModalSave = async (formData) => {
-    if (!formData.name.trim()) { toast('Client name is required', 'warning'); return; }
+    if (!formData.name.trim()) { toast('Party name is required', 'warning'); return; }
     try {
       const data = { ...formData };
-      if (editingClientId) data.id = editingClientId;
+      const dup = savedFor(formData.name);
+      if (dup && dup.id !== editingClientId) {
+        const merge = await confirmAction({
+          title: 'Duplicate party found',
+          message: `"${dup.name}" already exists. Merge these details into "${dup.name}"? (Cancel to keep both)`,
+          confirmLabel: 'Merge into existing',
+        });
+        if (merge) {
+          if (editingClientId) {
+            await saveClient({ ...data, id: editingClientId });
+            await fetch('/api/clients/merge', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ keepId: dup.id, mergeId: editingClientId }),
+            });
+            toast(`Merged into ${dup.name}`, 'success');
+            closeForm();
+            loadData();
+            return;
+          }
+          data.id = dup.id;
+        }
+      }
+      if (editingClientId && !data.id) data.id = editingClientId;
       await saveClient(data);
-      toast(editingClientId ? 'Client updated' : 'Client added', 'success');
+      toast(data.id && editingClientId ? 'Party updated' : 'Party saved', 'success');
       closeForm();
       loadData();
     } catch {
-      toast('Failed to save client', 'error');
+      toast('Failed to save party', 'error');
     }
   };
 

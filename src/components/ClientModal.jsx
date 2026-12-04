@@ -11,20 +11,17 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
   // Country defaults: explicit prop (active business profile) → browser locale → 'India'.
   const fallbackCountry = defaultCountry || detectCountryFromBrowser();
   const emptyForm = {
-    name: '', address: '', city: '', pin: '', state: '', gstin: '', email: '', phone: '',
+    accountType: 'customer',
+    name: '', displayName: '', address: '', shippingAddresses: [''], city: '', pin: '', state: '', gstin: '', pan: '', email: '', phone: '',
     country: fallbackCountry, isSEZ: false, isDeemedExport: false,
-    // v1.9.1 — per-client print preferences. When set, they auto-populate
-    // invoiceOptions when the user creates a new invoice for this client.
-    // Left blank = use app-wide defaults.
-    preferredPaperSize: '',   // '' | 'a4' | 'a5' | 'thermal80' | ...
-    preferredCurrency: '',    // '' | 'INR' | 'USD' | ...
-    autoPrint: false,          // per-client auto-print override
-    // v1.10.85 - optional: a warning on New Invoice above this outstanding,
-    // and the price level (Settings -> Features -> Price levels).
+    preferredPaperSize: '',
+    preferredCurrency: '',
+    autoPrint: false,
     creditLimit: '',
+    creditLimitAction: 'warn',
+    creditPeriodDays: '',
     priceLevel: '',
-    // v1.10.86 (#214) - optional: what they owed you (or paid in advance)
-    // when you started; as on 1 April of this financial year unless changed.
+    remarks: '',
     openingBalance: '',
     openingBalanceDate: fyStartDate(localToday()),
     openingBalanceType: 'receivable',
@@ -36,8 +33,11 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
   useEffect(() => {
     if (show && client) {
       setForm({
-        name: client.name || '', address: client.address || '', city: client.city || '',
-        pin: client.pin || '', state: client.state || '', gstin: client.gstin || '',
+        accountType: client.accountType || 'customer',
+        name: client.name || '', displayName: client.displayName || '', address: client.address || '',
+        shippingAddresses: Array.isArray(client.shippingAddresses) && client.shippingAddresses.length ? client.shippingAddresses : [''],
+        city: client.city || '',
+        pin: client.pin || '', state: client.state || '', gstin: client.gstin || '', pan: client.pan || '',
         email: client.email || '', phone: client.phone || '', country: client.country || fallbackCountry,
         isSEZ: !!client.isSEZ,
         isDeemedExport: !!client.isDeemedExport,
@@ -45,7 +45,10 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
         preferredCurrency: client.preferredCurrency || '',
         autoPrint: !!client.autoPrint,
         creditLimit: client.creditLimit || '',
+        creditLimitAction: client.creditLimitAction || 'warn',
+        creditPeriodDays: client.creditPeriodDays ?? '',
         priceLevel: client.priceLevel || '',
+        remarks: client.remarks || '',
         openingBalance: client.openingBalance || '',
         openingBalanceDate: client.openingBalanceDate || fyStartDate(localToday()),
         openingBalanceType: client.openingBalanceType === 'advance' ? 'advance' : 'receivable',
@@ -91,7 +94,16 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
   const handleSave = () => {
     if (!form.name.trim()) return;
     const limit = Number(form.creditLimit);
-    onSave({ ...form, creditLimit: Number.isFinite(limit) && limit > 0 ? Math.round(limit * 100) / 100 : '', ...openingFields(form, businessKey, localToday()) });
+    const period = Number(form.creditPeriodDays);
+    const shipping = (form.shippingAddresses || []).map(s => String(s || '').trim()).filter(Boolean);
+    onSave({
+      ...form,
+      displayName: form.displayName.trim() || form.name.trim(),
+      shippingAddresses: shipping.length ? shipping : (form.address.trim() ? [form.address.trim()] : []),
+      creditLimit: Number.isFinite(limit) && limit > 0 ? Math.round(limit * 100) / 100 : '',
+      creditPeriodDays: Number.isFinite(period) && period > 0 ? Math.round(period) : '',
+      ...openingFields(form, businessKey, localToday()),
+    });
   };
   const levels = activePriceLevels();
 
@@ -103,13 +115,47 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
           <button type="button" className="icon-btn" onClick={onClose} title="Close"><X size={18} /></button>
         </div>
         <div className="grid grid-cols-2 gap-4">
+          <div className="form-group">
+            <label className="form-label">Party Type *</label>
+            <select className="form-input" value={form.accountType} onChange={e => setForm(prev => ({ ...prev, accountType: e.target.value }))}>
+              <option value="customer">Customer (Sundry Debtors)</option>
+              <option value="supplier">Supplier (Sundry Creditors)</option>
+              <option value="both">Both (Customer &amp; Supplier)</option>
+            </select>
+          </div>
+          <div className="form-group">
+            <label className="form-label">Display Name</label>
+            <input type="text" className="form-input" value={form.displayName} onChange={e => setForm(prev => ({ ...prev, displayName: e.target.value }))} placeholder="Short / print name" />
+          </div>
           <div className="form-group" style={{ gridColumn: 'span 2' }}>
-            <label className="form-label">Client / Business Name *</label>
+            <label className="form-label">Party / Business Name *</label>
             <input type="text" className="form-input" value={form.name} onChange={e => setForm(prev => ({ ...prev, name: e.target.value }))} placeholder="e.g. Acme Corp" />
           </div>
           <div className="form-group" style={{ gridColumn: 'span 2' }}>
-            <label className="form-label">Address</label>
+            <label className="form-label">Billing Address</label>
             <input type="text" className="form-input" value={form.address} onChange={e => setForm(prev => ({ ...prev, address: e.target.value }))} placeholder="Street address, locality" />
+          </div>
+          <div className="form-group" style={{ gridColumn: 'span 2' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <label className="form-label" style={{ margin: 0 }}>Shipping Address(es)</label>
+              <button type="button" className="btn btn-secondary" style={{ fontSize: '0.72rem', padding: '0.15rem 0.5rem' }}
+                onClick={() => setForm(prev => ({ ...prev, shippingAddresses: [...(prev.shippingAddresses || []), ''] }))}>
+                + Add Shipping Address
+              </button>
+            </div>
+            {(form.shippingAddresses || ['']).map((addr, idx) => (
+              <div key={idx} style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.35rem' }}>
+                <input type="text" className="form-input" value={addr}
+                  onChange={e => setForm(prev => ({ ...prev, shippingAddresses: prev.shippingAddresses.map((x, i) => i === idx ? e.target.value : x) }))}
+                  placeholder={`Shipping address #${idx + 1} (leave blank to use billing address)`} />
+                {(form.shippingAddresses || []).length > 1 && (
+                  <button type="button" className="btn btn-secondary" style={{ padding: '0.25rem 0.5rem' }}
+                    onClick={() => setForm(prev => ({ ...prev, shippingAddresses: prev.shippingAddresses.filter((_, i) => i !== idx) }))}>
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
           </div>
           <div className="form-group">
             <label className="form-label">Country</label>
@@ -185,18 +231,36 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
             </div>
           )}
 
-          {/* v1.10.85 - credit limit and price level, both optional. */}
-          <div className="form-group" style={{ gridColumn: 'span 2', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.6rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border)', marginTop: '0.5rem' }}>
+          <div className="form-group" style={{ gridColumn: 'span 2', display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '0.6rem', paddingTop: '0.5rem', borderTop: '1px solid var(--border)', marginTop: '0.5rem' }}>
             <div>
               <label htmlFor="client-credit-limit" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: 3 }}>
                 Credit limit (optional) <HelpButton title="Credit limit" doc="clients#credit-limit" size={14} />
               </label>
               <input id="client-credit-limit" type="number" min="0" step="any" className="form-input" style={{ fontSize: '0.8rem', padding: '0.35rem' }}
                 value={form.creditLimit} placeholder="No limit"
-                onChange={e => setForm(prev => ({ ...prev, creditLimit: e.target.value }))}
-                title="New Invoice warns when what they owe plus the new invoice goes over this. It never stops you." />
+                onChange={e => setForm(prev => ({ ...prev, creditLimit: e.target.value }))} />
+            </div>
+            <div>
+              <label htmlFor="client-credit-period" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: 3 }}>Credit period (days)</label>
+              <input id="client-credit-period" type="number" min="0" step="1" className="form-input" style={{ fontSize: '0.8rem', padding: '0.35rem' }}
+                value={form.creditPeriodDays} placeholder="e.g. 30"
+                onChange={e => setForm(prev => ({ ...prev, creditPeriodDays: e.target.value }))} />
+            </div>
+            <div>
+              <label htmlFor="client-credit-action" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: 3 }}>Over limit</label>
+              <select id="client-credit-action" className="form-input" style={{ fontSize: '0.8rem', padding: '0.35rem' }}
+                value={form.creditLimitAction} onChange={e => setForm(prev => ({ ...prev, creditLimitAction: e.target.value }))}>
+                <option value="warn">Warn only</option>
+                <option value="block">Block billing</option>
+              </select>
             </div>
             <PriceLevelSelect levels={levels} value={form.priceLevel} onChange={(v) => setForm(prev => ({ ...prev, priceLevel: v }))} />
+            <div style={{ gridColumn: 'span 2' }}>
+              <label htmlFor="client-remarks" style={{ display: 'block', fontSize: '0.75rem', fontWeight: 600, marginBottom: 3 }}>Remarks</label>
+              <input id="client-remarks" type="text" className="form-input" style={{ fontSize: '0.8rem', padding: '0.35rem' }}
+                value={form.remarks} placeholder="Internal notes / payment terms"
+                onChange={e => setForm(prev => ({ ...prev, remarks: e.target.value }))} />
+            </div>
           </div>
 
           {/* v1.10.86 (#214) - opening balance, optional. */}
@@ -221,8 +285,8 @@ export default function ClientModal({ show, onClose, onSave, client, isEditing, 
               <select id="client-opening-type" className="form-input" style={{ fontSize: '0.8rem', padding: '0.35rem' }}
                 value={form.openingBalanceType}
                 onChange={e => setForm(prev => ({ ...prev, openingBalanceType: e.target.value }))}>
-                <option value="receivable">Owed to you</option>
-                <option value="advance">Their advance</option>
+                <option value="receivable">Dr — Receivable (Owed to you)</option>
+                <option value="advance">Cr — Payable (Advance / Supplier)</option>
               </select>
             </div>
           </div>

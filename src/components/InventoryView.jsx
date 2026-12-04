@@ -4,6 +4,7 @@ import { getAllProducts, saveProduct, deleteProduct, getProfile, getStockAlertSe
 import { cleanLevelPrices, levelCsvHeaders, levelCsvCells } from '../utils/priceLevels';
 import { PriceLevelPrices } from './PriceLevelFields';
 import { getAllUnits, getCountryConfig, formatCurrency, isModuleEnabled, isServiceProduct, trackedStock, filterUnitsByMode, getDefaultUnitForMode } from '../utils';
+import { visibleItemFields } from '../utils/companyToggles';
 import { productsCsvToList, PRODUCTS_SAMPLE } from '../utils/listCsv';
 import CsvListImport from './CsvListImport';
 import { bomError, unitCost } from '../utils/manufacturing';
@@ -50,6 +51,8 @@ const emptyForm = {
   levelPrices: {}, // v1.10.85 - price per level, { '1': 90 } (Price levels on)
   // v1.10.85 (#142, #148) - category path, brand, and a second unit (Box = 12 Pcs).
   category: '', brand: '', altUnit: '', altFactor: '', altPrice: '',
+  warehouse: '', batchNo: '', expiryDate: '', serialNumber: '',
+  minOrderQty: '', openingStock: '',
 };
 
 export default function InventoryView({ onOpenPurchases }) {
@@ -63,7 +66,9 @@ export default function InventoryView({ onOpenPurchases }) {
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState({ ...emptyForm });
   const [units, setUnits] = useState(getAllUnits());
+  const [profile, setProfile] = useState(null);
   const [profileCountry, setProfileCountry] = useState('India');
+  const itemFields = visibleItemFields(profile);
   const profileCurrency = getCountryConfig(profileCountry).currency;
   // The colour-coded stock badge in the table respects the user's threshold
   // — defaults to 5 if no setting saved yet. When alerts are disabled
@@ -100,7 +105,7 @@ export default function InventoryView({ onOpenPurchases }) {
   useEffect(() => {
     loadProducts();
     setUnits(getAllUnits());
-    getProfile().then(p => { if (p?.country) setProfileCountry(p.country); }).catch(() => {});
+    getProfile().then(p => { setProfile(p || null); if (p?.country) setProfileCountry(p.country); }).catch(() => {});
     getStockAlertSettings().then(setStockAlerts).catch(() => {});
   }, []);
 
@@ -156,6 +161,12 @@ export default function InventoryView({ onOpenPurchases }) {
       altUnit: product.altUnit || '',
       altFactor: product.altFactor ?? '',
       altPrice: product.altPrice ?? '',
+      warehouse: product.warehouse || '',
+      batchNo: product.batchNo || '',
+      expiryDate: product.expiryDate || '',
+      serialNumber: product.serialNumber || '',
+      minOrderQty: product.minOrderQty ?? product.reorderQty ?? '',
+      openingStock: product.openingStock ?? '',
     });
     setEditingId(product.id);
     setShowForm(true);
@@ -238,6 +249,19 @@ export default function InventoryView({ onOpenPurchases }) {
         altUnit: alt || undefined,
         altFactor: alt ? Number(form.altFactor) : undefined,
         altPrice: alt && String(form.altPrice ?? '').trim() !== '' ? Number(form.altPrice) : undefined,
+        ...(itemFields.warehouse ? { warehouse: String(form.warehouse || '').trim() || undefined } : {}),
+        ...(itemFields.batchExpiry ? {
+          batchNo: String(form.batchNo || '').trim() || undefined,
+          expiryDate: String(form.expiryDate || '').trim() || undefined,
+        } : {}),
+        ...(itemFields.serialNumber ? { serialNumber: String(form.serialNumber || '').trim() || undefined } : {}),
+        ...(form.kind !== 'service' && String(form.minOrderQty ?? '').trim() !== '' ? {
+          minOrderQty: Number(form.minOrderQty),
+          reorderQty: Number(form.minOrderQty),
+        } : {}),
+        ...(form.kind !== 'service' && String(form.openingStock ?? '').trim() !== '' ? {
+          openingStock: Number(form.openingStock),
+        } : {}),
       };
       await saveProduct(product);
       toast(editingId ? 'Product updated' : 'Product added', 'success');
@@ -432,11 +456,23 @@ export default function InventoryView({ onOpenPurchases }) {
                 </select>
               </div>
               {form.kind !== 'service' && (
-                <div className="form-group">
-                  <label className="form-label">Stock Quantity</label>
-                  <input type="number" className="form-input" value={form.stock}
-                    onChange={e => updateField('stock', e.target.value)} placeholder="Blank = not counted" min="0" />
-                </div>
+                <>
+                  <div className="form-group">
+                    <label className="form-label">Stock Quantity</label>
+                    <input type="number" className="form-input" value={form.stock}
+                      onChange={e => updateField('stock', e.target.value)} placeholder="Blank = not counted" min="0" />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Opening Stock (FY Start)</label>
+                    <input type="number" className="form-input" value={form.openingStock}
+                      onChange={e => updateField('openingStock', e.target.value)} placeholder="0" min="0" step="any" />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Min Order Qty (Reorder)</label>
+                    <input type="number" className="form-input" value={form.minOrderQty}
+                      onChange={e => updateField('minOrderQty', e.target.value)} placeholder="e.g. 5" min="0" step="any" />
+                  </div>
+                </>
               )}
               {barcodesOn && (
                 <div className="form-group" style={{ gridColumn: 'span 2' }}>
@@ -457,7 +493,35 @@ export default function InventoryView({ onOpenPurchases }) {
                 </div>
               )}
               <CategoryBrandFields form={form} products={products} onChange={updateField} />
-              {form.kind !== 'service' && <AltUnitFields form={form} units={units} onChange={updateField} />}
+              {form.kind !== 'service' && itemFields.secondaryUnit && <AltUnitFields form={form} units={units} onChange={updateField} />}
+              {form.kind !== 'service' && itemFields.warehouse && (
+                <div className="form-group">
+                  <label className="form-label">Warehouse / Godown</label>
+                  <input type="text" className="form-input" value={form.warehouse}
+                    onChange={e => updateField('warehouse', e.target.value)} placeholder="e.g. Main Godown" />
+                </div>
+              )}
+              {form.kind !== 'service' && itemFields.batchExpiry && (
+                <>
+                  <div className="form-group">
+                    <label className="form-label">Batch No.</label>
+                    <input type="text" className="form-input" value={form.batchNo}
+                      onChange={e => updateField('batchNo', e.target.value)} placeholder="e.g. B-2026-01" />
+                  </div>
+                  <div className="form-group">
+                    <label className="form-label">Expiry Date</label>
+                    <input type="date" className="form-input" value={form.expiryDate}
+                      onChange={e => updateField('expiryDate', e.target.value)} />
+                  </div>
+                </>
+              )}
+              {form.kind !== 'service' && itemFields.serialNumber && (
+                <div className="form-group">
+                  <label className="form-label">Serial / IMEI No.</label>
+                  <input type="text" className="form-input" value={form.serialNumber}
+                    onChange={e => updateField('serialNumber', e.target.value)} placeholder="e.g. SN-12345" />
+                </div>
+              )}
               <PriceLevelPrices levels={levels} prices={form.levelPrices} onChange={(v) => updateField('levelPrices', v)} />
               <div className="form-group" style={{ gridColumn: 'span 2' }}>
                 <label className="form-label">Description (optional)</label>

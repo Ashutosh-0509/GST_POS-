@@ -20,7 +20,7 @@ import { validateVoucher, cleanVoucher } from './src/utils/accountingVouchers.js
 import { DEFAULT_BRANCHES, validateBranch, validateStockTransfer } from './src/utils/branches.js';
 import { DEFAULT_STAFF, validateStaffMember, sanitizeStaff, canApproveTransfer, canCancelOrDeleteBill, checkDiscountAllowed, maxDiscountForStaff } from './src/utils/staffAuth.js';
 import { validateGiftCard } from './src/utils/loyaltyAndOffers.js';
-import { resolveDbKey, openEncryptedDb, migrateJsonDirToSqlite, upsertRecord, postBillAtomic, deleteBillAtomic, verifyBooksInvariants, writeAuditLog, getTrialBalance } from './src/db/sqliteStore.js';
+import { resolveDbKey, openEncryptedDb, migrateJsonDirToSqlite, upsertRecord, postBillAtomic, deleteBillAtomic, postLedgerEntries, reverseVoucherStockAndLedger, recordStockMovement, verifyBooksInvariants, writeAuditLog, getTrialBalance } from './src/db/sqliteStore.js';
 import { hashPin, hashSecret, verifyPinHash, setSessionSecret, issueSessionToken, verifySessionToken } from './src/db/pinCrypto.js';
 import { loadOrCreateSecrets, saveDbKeyToKeystore } from './src/db/dpapiKeyStore.js';
 import { SAMPLE_PROFILE, buildSampleItems, buildSampleBills } from './src/utils/sampleCompany.js';
@@ -740,19 +740,88 @@ const openingBalanceProblem = (c) => {
   return '';
 };
 
+app.get('/api/clients/check-duplicate', (req, res) => {
+  const name = String(req.query?.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const excludeId = String(req.query?.excludeId || '').trim();
+  if (!name) return res.json({ duplicate: null });
+  const clients = readAllFromDir('clients');
+  const match = clients.find((c) => c.id !== excludeId && String(c.name || '').trim().toLowerCase().replace(/\s+/g, ' ') === name) || null;
+  res.json({ duplicate: match });
+});
+
 app.post('/api/clients', (req, res) => {
   const problem = openingBalanceProblem(req.body || {});
   if (problem) return res.status(400).json({ error: problem });
-  const client = req.body;
-  if (!client.id) client.id = 'cli_' + Date.now() + crypto.randomBytes(3).toString('hex');
+  const raw = req.body || {};
+  const id = raw.id || ('cli_' + Date.now() + crypto.randomBytes(3).toString('hex'));
+  const accountType = ['customer', 'supplier', 'both'].includes(raw.accountType) ? raw.accountType : 'customer';
+  const client = {
+    ...raw,
+    id,
+    accountType,
+    displayName: String(raw.displayName || raw.name || '').trim(),
+    shippingAddresses: Array.isArray(raw.shippingAddresses)
+      ? raw.shippingAddresses.map((s) => String(s || '').trim()).filter(Boolean)
+      : (raw.address ? [String(raw.address).trim()] : []),
+  };
   const filePath = path.join(DATA_DIR, 'clients', safeFileName(client.id) + '.json');
   writeJSON(filePath, client);
+
+  const openAmt = Number(client.openingBalance) || 0;
+  const openVoucherId = `opening_party_${client.id}`;
+  if (openAmt > 0) {
+    const paise = Math.round(openAmt * 100);
+    const isCr = client.openingDrCr ? client.openingDrCr === 'Cr' : client.openingBalanceType === 'advance';
+    const groupLabel = accountType === 'supplier' ? 'Sundry Creditors' : 'Sundry Debtors';
+    const partyAcct = `${groupLabel} — ${client.name || client.id}`;
+    const openDate = client.openingBalanceDate || `${new Date().getMonth() >= 3 ? new Date().getFullYear() : new Date().getFullYear() - 1}-04-01`;
+    postLedgerEntries(db, openVoucherId, 'opening_balance', openDate, [
+      { accountName: partyAcct, debitPaise: isCr ? 0 : paise, creditPaise: isCr ? paise : 0 },
+      { accountName: 'Opening Balance Adjustment', debitPaise: isCr ? paise : 0, creditPaise: isCr ? 0 : paise },
+    ]);
+  } else {
+    reverseVoucherStockAndLedger(db, openVoucherId);
+  }
   res.json({ success: true, id: client.id });
+});
+
+app.post('/api/clients/merge', (req, res) => {
+  const keepId = String(req.body?.keepId || '').trim();
+  const mergeId = String(req.body?.mergeId || '').trim();
+  if (!keepId || !mergeId || keepId === mergeId) {
+    return res.status(400).json({ error: 'Valid keepId and mergeId are required' });
+  }
+  const keepPath = path.join(DATA_DIR, 'clients', safeFileName(keepId) + '.json');
+  const mergePath = path.join(DATA_DIR, 'clients', safeFileName(mergeId) + '.json');
+  const keepClient = readJSON(keepPath);
+  const mergeClient = readJSON(mergePath);
+  if (!keepClient || !mergeClient) {
+    return res.status(404).json({ error: 'Party not found' });
+  }
+  const merged = {
+    ...mergeClient,
+    ...keepClient,
+    id: keepId,
+    shippingAddresses: Array.from(new Set([...(keepClient.shippingAddresses || []), ...(mergeClient.shippingAddresses || [])].filter(Boolean))),
+  };
+  writeJSON(keepPath, merged);
+  for (const b of readAllFromDir('bills')) {
+    if (b.clientId === mergeId || (mergeClient.name && b.client?.name === mergeClient.name && !b.clientId)) {
+      b.clientId = keepId;
+      if (b.client) b.client.name = merged.name;
+      writeJSON(path.join(DATA_DIR, 'bills', safeFileName(b.id) + '.json'), b);
+    }
+  }
+  deleteFile(mergePath);
+  reverseVoucherStockAndLedger(db, `opening_party_${mergeId}`);
+  try { writeAuditLog(db, { action: 'party-merged', entityType: 'client', entityId: keepId, details: { mergedId: mergeId } }); } catch { /* ignore */ }
+  res.json({ success: true, keepId, merged });
 });
 
 app.delete('/api/clients/:id', (req, res) => {
   const filePath = path.join(DATA_DIR, 'clients', safeFileName(req.params.id) + '.json');
   deleteFile(filePath);
+  reverseVoucherStockAndLedger(db, `opening_party_${req.params.id}`);
   res.json({ success: true });
 });
 
@@ -808,19 +877,45 @@ app.get('/api/products', (req, res) => {
 });
 
 app.post('/api/products', (req, res) => {
-  const product = req.body;
-  if (!product.id) product.id = 'prod_' + Date.now() + crypto.randomBytes(3).toString('hex');
+  const raw = req.body || {};
+  const id = raw.id || ('prod_' + Date.now() + crypto.randomBytes(3).toString('hex'));
+  const product = { ...raw, id };
+  if (product.purchaseRate !== undefined && product.purchasePrice === undefined) product.purchasePrice = product.purchaseRate;
+  if (product.salesRate !== undefined && product.sellingPrice === undefined) product.sellingPrice = product.salesRate;
+  if (product.sellingPrice !== undefined && product.rate === undefined) product.rate = product.sellingPrice;
+  if (product.minOrderQty !== undefined && product.reorderQty === undefined) product.reorderQty = product.minOrderQty;
+  if (product.reorderQty !== undefined && product.minOrderQty === undefined) product.minOrderQty = product.reorderQty;
   // v1.10.83 (#121) - a service has no stock, whoever saves it (a purchase
   // bill adds quantities to every product on it).
-  if (product.kind === 'service') delete product.stock;
+  if (product.kind === 'service') {
+    delete product.stock;
+    delete product.openingStock;
+  } else if (product.openingStock !== undefined && product.openingStock !== '' && product.stock === undefined) {
+    product.stock = Number(product.openingStock) || 0;
+  }
   const filePath = path.join(DATA_DIR, 'products', safeFileName(product.id) + '.json');
   writeJSON(filePath, product);
+  if (product.kind !== 'service' && Number(product.openingStock) > 0) {
+    const now = new Date();
+    const fyYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    recordStockMovement(db, {
+      id: `opening_stock_${product.id}`,
+      itemId: product.id,
+      branchId: product.branchId || 'br_1',
+      qty: Number(product.openingStock),
+      costPerUnit: Number(product.purchasePrice || product.purchaseRate || 0),
+      voucherId: `opening_stock_${product.id}`,
+      reason: 'opening_stock',
+      at: product.openingStockDate || `${fyYear}-04-01T00:00:00.000Z`,
+    });
+  }
   res.json({ success: true, id: product.id });
 });
 
 app.delete('/api/products/:id', (req, res) => {
   const filePath = path.join(DATA_DIR, 'products', safeFileName(req.params.id) + '.json');
   deleteFile(filePath);
+  reverseVoucherStockAndLedger(db, `opening_stock_${req.params.id}`);
   res.json({ success: true });
 });
 
@@ -1270,7 +1365,7 @@ app.get('/api/staff/status', (req, res) => {
   res.json({ needsOwnerSetup: list.length === 0, count: list.length });
 });
 
-app.post('/api/staff/setup-owner', (req, res) => {
+app.post('/api/staff/setup-owner', requireLocalhost, (req, res) => {
   const existing = getStaffRecords();
   if (existing.length > 0) {
     return res.status(409).json({ error: 'Owner account is already set up', code: 'already-setup' });
@@ -1290,7 +1385,8 @@ app.post('/api/staff/setup-owner', (req, res) => {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
-  const recoveryCode = `REC-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const rHex = crypto.randomBytes(8).toString('hex').toUpperCase();
+  const recoveryCode = `REC-${rHex.slice(0, 4)}-${rHex.slice(4, 8)}-${rHex.slice(8, 12)}-${rHex.slice(12, 16)}`;
   const dir = path.join(DATA_DIR, 'staff');
   if (!fs.existsSync(dir)) makeDir(dir);
   const filePath = path.join(dir, safeFileName(id) + '.json');
@@ -1304,15 +1400,42 @@ app.post('/api/staff/setup-owner', (req, res) => {
   res.json({ success: true, staff: sanitizeStaff(owner), token: issueSessionToken(owner), recoveryCode });
 });
 
-app.post('/api/staff/recover-owner', (req, res) => {
+app.post('/api/staff/recover-owner', requireLocalhost, (req, res) => {
+  const devKey = pinDeviceKey(req);
+  const rState = recoveryAttempts.get(devKey) || { count: 0, lockedUntil: 0 };
+  const now = Date.now();
+  if (rState.lockedUntil > now) {
+    const retryAfterSec = Math.ceil((rState.lockedUntil - now) / 1000);
+    return res.status(429).json({
+      error: `Too many wrong recovery attempts. Locked for ${Math.ceil(retryAfterSec / 60)} minute(s).`,
+      code: 'recovery-locked',
+      retryAfterSec,
+    });
+  }
+
   const code = String(req.body?.recoveryCode || '').trim().toUpperCase();
   const newPin = String(req.body?.newPin || '').trim();
   if (!/^\d{4,8}$/.test(newPin)) return res.status(400).json({ error: 'New PIN must be 4 to 8 digits', code: 'bad-request' });
   const row = db.prepare("SELECT value FROM kv_meta WHERE key = 'owner_recovery_hash'").get();
   if (!row?.value || !verifyPinHash(code, row.value)) {
-    try { writeAuditLog(db, { action: 'owner-recovery-failed', entityType: 'staff-auth', entityId: 'owner', actorName: pinDeviceKey(req) }); } catch { /* ignore */ }
-    return res.status(401).json({ error: 'Invalid recovery code', code: 'invalid-recovery-code' });
+    const nextCount = (rState.lockedUntil && rState.lockedUntil <= now ? 0 : rState.count) + 1;
+    const lockedUntil = nextCount >= RECOVERY_MAX_TRIES ? now + RECOVERY_LOCK_MS : 0;
+    recoveryAttempts.set(devKey, { count: nextCount, lockedUntil });
+    try {
+      writeAuditLog(db, {
+        action: lockedUntil ? 'recovery-locked' : 'recovery-failed',
+        entityType: 'staff-auth',
+        entityId: devKey,
+        actorName: devKey,
+        newVal: { attempts: nextCount, lockedUntil },
+      });
+    } catch { /* ignore */ }
+    if (lockedUntil) {
+      return res.status(429).json({ error: 'Too many wrong recovery attempts (5/5). Locked for 15 minutes.', code: 'recovery-locked', retryAfterSec: 900 });
+    }
+    return res.status(401).json({ error: 'Invalid recovery code', code: 'invalid-recovery-code', attemptsRemaining: RECOVERY_MAX_TRIES - nextCount });
   }
+  recoveryAttempts.delete(devKey);
   const owner = getStaffRecords().find(s => s.role === 'owner');
   if (!owner) return res.status(404).json({ error: 'Owner account not found' });
   const updated = { ...owner, pinHash: hashPin(newPin), updatedAt: new Date().toISOString() };
@@ -1323,8 +1446,9 @@ app.post('/api/staff/recover-owner', (req, res) => {
   upsertRecord(db, 'staff', owner.id, updated);
   pinAttempts.clear();
 
-  // Rotate one-time recovery code
-  const nextRecoveryCode = `REC-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  // Rotate 16-char one-time recovery code
+  const nextHex = crypto.randomBytes(8).toString('hex').toUpperCase();
+  const nextRecoveryCode = `REC-${nextHex.slice(0, 4)}-${nextHex.slice(4, 8)}-${nextHex.slice(8, 12)}-${nextHex.slice(12, 16)}`;
   db.prepare("INSERT OR REPLACE INTO kv_meta (key, value, updated_at) VALUES ('owner_recovery_hash', ?, ?)").run(
     hashSecret(nextRecoveryCode),
     new Date().toISOString(),
@@ -1336,9 +1460,20 @@ app.post('/api/staff/recover-owner', (req, res) => {
 const PIN_MAX_TRIES = 5;
 const PIN_LOCK_MS = 5 * 60 * 1000;
 const pinAttempts = new Map();
+const RECOVERY_MAX_TRIES = 5;
+const RECOVERY_LOCK_MS = 15 * 60 * 1000;
+const recoveryAttempts = new Map();
 
 function pinDeviceKey(req) {
   return String(req.headers['x-device-id'] || req.ip || 'local').trim();
+}
+
+function requireLocalhost(req, res, next) {
+  const remote = req.socket?.remoteAddress || '';
+  if (req.socket?.encrypted || req.headers['x-forwarded-for'] || !isLoopbackIp(remote)) {
+    return res.status(403).json({ error: 'This admin action is only allowed from localhost on the host PC.', code: 'localhost-only' });
+  }
+  return next();
 }
 
 app.post('/api/staff/verify-pin', (req, res) => {
@@ -1383,13 +1518,13 @@ app.post('/api/staff/verify-pin', (req, res) => {
   res.json({ success: true, staff: sanitizeStaff(matched), token: issueSessionToken(matched) });
 });
 
-app.get('/api/staff', (req, res) => {
+app.get('/api/staff', requireLocalhost, (req, res) => {
   const list = getStaffRecords();
   if (list.length === 0) return res.json(DEFAULT_STAFF);
   res.json(list.map(sanitizeStaff));
 });
 
-app.post('/api/staff', (req, res) => {
+app.post('/api/staff', requireLocalhost, (req, res) => {
   const existing = getStaffRecords();
   if (existing.length > 0) {
     const acting = resolveActingStaff(req);
@@ -1455,25 +1590,33 @@ app.get('/api/books/audit-log', (req, res) => {
   res.json(rows);
 });
 
-// DPAPI Key Recovery: Owner-only export & restore on a new PC
-app.get('/api/books/recovery-key', (req, res) => {
+// DPAPI Key Recovery: Owner-only, localhost-only, step-up Owner PIN required
+app.get('/api/books/recovery-key', requireLocalhost, (req, res) => {
   const staffList = getStaffRecords();
   if (staffList.length > 0) {
     const acting = resolveActingStaff(req);
     if (acting?.role !== 'owner') {
       return res.status(403).json({ error: 'Only the Owner can export the database recovery key.', code: 'forbidden-role' });
     }
+    const stepUpPin = String(req.headers['x-owner-pin'] || req.query?.ownerPin || '').trim();
+    if (!stepUpPin || !(acting.pinHash ? verifyPinHash(stepUpPin, acting.pinHash) : acting.pin === stepUpPin)) {
+      return res.status(401).json({ error: 'Owner PIN re-entry is required to export the recovery key.', code: 'step-up-required' });
+    }
   }
   try { writeAuditLog(db, { action: 'recovery-key-exported', entityType: 'security', entityId: 'dbKey', actorName: 'Owner' }); } catch { /* ignore */ }
   res.json({ ok: true, dbKey: _secrets.dbKey, storage: _secrets.storage });
 });
 
-app.post('/api/books/restore-with-key', (req, res) => {
+app.post('/api/books/restore-with-key', requireLocalhost, (req, res) => {
   const staffList = getStaffRecords();
   if (staffList.length > 0) {
     const acting = resolveActingStaff(req);
     if (acting?.role !== 'owner') {
       return res.status(403).json({ error: 'Only the Owner can restore encrypted books.', code: 'forbidden-role' });
+    }
+    const stepUpPin = String(req.body?.ownerPin || req.headers['x-owner-pin'] || '').trim();
+    if (!stepUpPin || !(acting.pinHash ? verifyPinHash(stepUpPin, acting.pinHash) : acting.pin === stepUpPin)) {
+      return res.status(401).json({ error: 'Owner PIN re-entry is required to restore books.', code: 'step-up-required' });
     }
   }
   const dbKey = String(req.body?.dbKey || '').trim();
@@ -3391,7 +3534,7 @@ app.delete('/api/backups/:date', (req, res) => {
   } catch (err) { errRes(res, 500, 'server-error', err); }
 });
 
-app.post('/api/backups/:date/restore', (req, res) => {
+app.post('/api/backups/:date/restore', requireLocalhost, (req, res) => {
   // v1.10.0 — Transactional restore. Prior implementation
   // `fs.rmSync(dst)` -> `copyDirRecursive(src, dst)`. If copy threw
   // partway (ENOSPC, EACCES, half-corrupted backup), the user's live

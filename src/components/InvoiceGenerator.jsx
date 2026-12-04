@@ -32,6 +32,7 @@ import HelpButton from './HelpButton';
 import ComboInput from './ComboInput';
 import { getClientCredit, planCreditApplication } from '../utils/clientCredit';
 import ClientModal from './ClientModal';
+import QuickItemModal from './QuickItemModal';
 import { EInvoiceEditorModal } from './EInvoiceModal';
 import { toast } from './Toast';
 import { phoneDigits, findClientByPhone, newPhoneClient } from '../utils/phoneClients';
@@ -543,6 +544,28 @@ function RftFields({ item, sizeLines, onRftChange, clampNonNeg }) {
           ))}
         </div>
       )}
+      <QuickItemModal
+        show={showQuickItem}
+        onClose={() => setShowQuickItem(false)}
+        onCreated={(prod) => {
+          setProducts((prev) => [...prev, prod]);
+          setItems((prev) => [
+            ...prev,
+            {
+              id: Date.now() + Math.random(),
+              productId: prod.id,
+              name: prod.name,
+              hsn: prod.hsn || '',
+              unit: prod.unit || 'Pcs',
+              qty: 1,
+              rate: Number(prod.sellingPrice ?? prod.rate ?? 0),
+              discount: 0,
+              taxPercent: Number(prod.taxPercent ?? 0),
+              mrp: prod.mrp ?? '',
+            },
+          ]);
+        }}
+      />
     </div>
   );
 }
@@ -907,6 +930,17 @@ function fitSpacersToOnePage(container, pageWmm, pageHmm, ps) {
 export default function InvoiceGenerator({ onBack, profile: profileProp, editingBill }) {
   const draft = loadDraft();
   const [allProfiles, setAllProfiles] = useState([]);
+  const [showQuickItem, setShowQuickItem] = useState(false);
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        setShowQuickItem(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [activeProfile, setActiveProfile] = useState(profileProp);
   const profile = activeProfile || profileProp;
   // v1.10.86 - a brand-new invoice (not a draft, an edit or a copy) starts
@@ -6087,6 +6121,28 @@ export default function InvoiceGenerator({ onBack, profile: profileProp, editing
           </div>
         </div>
       )}
+      <QuickItemModal
+        show={showQuickItem}
+        onClose={() => setShowQuickItem(false)}
+        onCreated={(prod) => {
+          setProducts((prev) => [...prev, prod]);
+          setItems((prev) => [
+            ...prev,
+            {
+              id: Date.now() + Math.random(),
+              productId: prod.id,
+              name: prod.name,
+              hsn: prod.hsn || '',
+              unit: prod.unit || 'Pcs',
+              qty: 1,
+              rate: Number(prod.sellingPrice ?? prod.rate ?? 0),
+              discount: 0,
+              taxPercent: Number(prod.taxPercent ?? 0),
+              mrp: prod.mrp ?? '',
+            },
+          ]);
+        }}
+      />
     </div>
   );
 }

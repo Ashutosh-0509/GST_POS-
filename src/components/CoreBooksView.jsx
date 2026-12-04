@@ -70,8 +70,10 @@ export default function CoreBooksView() {
   };
 
   const handleExportRecoveryKey = async () => {
+    const ownerPin = window.prompt('Re-enter Owner PIN to export recovery key:');
+    if (!ownerPin) return;
     try {
-      const res = await exportRecoveryKey();
+      const res = await exportRecoveryKey(ownerPin);
       setRecoveryKeyShown(res.dbKey || '');
       toast('Recovery key loaded (Owner-only). Print or store offline safely.', 'info');
     } catch (err) {
@@ -92,8 +94,9 @@ export default function CoreBooksView() {
 
   const handleRestoreWithKey = async (e) => {
     e.preventDefault();
+    const ownerPin = window.prompt('Re-enter Owner PIN (if configured) to restore books:') || '';
     try {
-      const res = await restoreBooksWithKey(restoreKeyInput, restoreFileB64);
+      const res = await restoreBooksWithKey(restoreKeyInput, restoreFileB64, ownerPin);
       setVerifyResult(res.invariants);
       setShowRestoreBox(false);
       toast('Encrypted books restored and verified!', 'success');

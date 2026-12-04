@@ -219,6 +219,35 @@ export default function SupportView() {
           <a className="btn btn-secondary" href={SITE} target="_blank" rel="noopener noreferrer"><Globe size={16} /> dicecodes.com</a>
         </div>
       </div>
+
+      <div id="licenses-section" className="glass-panel" style={card}>
+        <h3 style={{ margin: '0 0 0.35rem', fontSize: '1rem' }}>About &amp; Open-Source Licenses</h3>
+        <p style={{ margin: '0 0 0.75rem', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+          Billbook Pro is built on Free GST Billing Software (MIT License) with desktop, encrypted SQLite, and accounting extensions.
+        </p>
+        <pre style={{
+          margin: '0 0 0.85rem',
+          padding: '0.75rem',
+          borderRadius: 8,
+          background: 'var(--bg-secondary)',
+          fontSize: '0.75rem',
+          lineHeight: 1.5,
+          whiteSpace: 'pre-wrap',
+          border: '1px solid var(--border-color)',
+        }}>
+{`MIT License
+
+Copyright (c) 2026 DiceCodes (Contact@dicecodes.com)
+Copyright (c) 2026 Billbook Pro Contributors (Desktop, Encrypted SQLite & Accounting Additions)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.`}
+        </pre>
+        <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', lineHeight: 1.55 }}>
+          <strong>Third-Party Open-Source Notices:</strong> React (MIT), Vite (MIT), Express (MIT), Electron (MIT), better-sqlite3-multiple-ciphers (MIT), lucide-react (ISC), jsPDF (MIT), Tesseract.js (Apache-2.0).
+        </div>
+      </div>
     </div>
   );
 }

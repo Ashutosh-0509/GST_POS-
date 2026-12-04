@@ -16,6 +16,7 @@ import {
 } from '../utils/loyaltyAndOffers';
 import PageHeader from './PageHeader';
 import { toast } from './Toast';
+import QuickItemModal from './QuickItemModal';
 
 export default function PosQuickSale({ onOpenInvoice }) {
   const [products, setProducts] = useState([]);
@@ -44,6 +45,7 @@ export default function PosQuickSale({ onOpenInvoice }) {
   const [showSessionModal, setShowSessionModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showGiftModal, setShowGiftModal] = useState(false);
+  const [showQuickItem, setShowQuickItem] = useState(false);
   const [newGcCode, setNewGcCode] = useState('');
   const [newGcBalance, setNewGcBalance] = useState('500');
   const [openingFloat, setOpeningFloat] = useState('1000');
@@ -71,6 +73,14 @@ export default function PosQuickSale({ onOpenInvoice }) {
   useEffect(() => {
     loadAll();
     scanRef.current?.focus();
+    const onKey = (e) => {
+      if (e.key === 'F2') {
+        e.preventDefault();
+        setShowQuickItem(true);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   const bKey = profile ? businessKeyOf(profile) : '';
@@ -689,6 +699,17 @@ export default function PosQuickSale({ onOpenInvoice }) {
           </div>
         </div>
       )}
+      <QuickItemModal
+        show={showQuickItem}
+        initialName={scanText.trim()}
+        onClose={() => { setShowQuickItem(false); scanRef.current?.focus(); }}
+        onCreated={(prod) => {
+          setProducts((prev) => [...prev, prod]);
+          addProductToCart(prod, 1);
+          setScanText('');
+          scanRef.current?.focus();
+        }}
+      />
     </div>
   );
 }
