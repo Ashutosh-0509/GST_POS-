@@ -294,7 +294,11 @@ export default function PosQuickSale({ onOpenInvoice }) {
         createdAt: new Date().toISOString(),
       };
 
-      await saveBill(bill);
+      const saveRes = await saveBill(bill);
+      if (Array.isArray(saveRes?.lowStockAlerts) && saveRes.lowStockAlerts.length > 0) {
+        const names = saveRes.lowStockAlerts.map((a) => `${a.name} (${a.stock} left, min ${a.minOrderQty})`).join(', ');
+        toast(`Low stock alert: ${names}`, 'warning');
+      }
       if (matchedClient) {
         const earned = computeEarnedPoints(netPayable);
         const nextPts = Math.max(0, (Number(matchedClient.loyaltyPoints) || 0) - loyaltyRedeem.pointsUsed + earned);

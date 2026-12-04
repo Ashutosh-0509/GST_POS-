@@ -575,13 +575,27 @@ app.post('/api/bills', (req, res) => {
     }
   }
 
+  if (bill.convertedFromEstimateId) {
+    const estPath = path.join(DATA_DIR, 'bills', safeFileName(bill.convertedFromEstimateId) + '.json');
+    const est = readJSON(estPath, null);
+    if (est?.convertedToBillId && est.convertedToBillId !== bill.id) {
+      return res.status(409).json({ error: 'This estimate has already been converted to an invoice.', code: 'already-converted' });
+    }
+    if (est) {
+      est.convertedToBillId = bill.id;
+      writeJSON(estPath, est);
+    }
+  }
+
   const oldBill = fs.existsSync(filePath) ? readJSON(filePath, null) : null;
   writeJSON(filePath, bill);
   invalidateCache('bills');
+  const lowStockAlerts = [];
   try {
     const entries = bill.cancelled ? [] : buildBillLedgerEntries(bill);
+    const nonPosting = ['quotation', 'estimate', 'proforma-invoice', 'purchase-order'].includes(bill.invoiceType);
     const sign = bill.invoiceType === 'credit-note' ? 1 : -1;
-    const stockMovements = bill.cancelled ? [] : (bill.items || [])
+    const stockMovements = (bill.cancelled || nonPosting) ? [] : (bill.items || [])
       .filter(it => it?.productId || it?.name)
       .map(it => ({
         id: `${bill.id}_sm_${it.productId || it.name}`,
@@ -603,10 +617,19 @@ app.post('/api/bills', (req, res) => {
       hlc: makeHlc(Date.now(), 0, DEVICE_ID),
       deviceId: DEVICE_ID,
     });
+    for (const sm of stockMovements) {
+      const prod = readJSON(path.join(DATA_DIR, 'products', safeFileName(sm.itemId) + '.json'), null);
+      const minQty = Number(prod?.minOrderQty ?? prod?.reorderQty ?? 0);
+      if (prod && minQty > 0) {
+        const balRow = db.prepare('SELECT qty FROM stock_balances WHERE item_id = ? AND branch_id = ?').get(sm.itemId, sm.branchId || 'br_1');
+        const rem = Number(balRow?.qty ?? prod.stock ?? 0);
+        if (rem <= minQty) lowStockAlerts.push({ productId: prod.id, name: prod.name, stock: rem, minOrderQty: minQty });
+      }
+    }
   } catch (err) {
     console.error('SQLite bill atomic warning:', err.message);
   }
-  res.json({ success: true });
+  res.json({ success: true, lowStockAlerts });
 });
 
 // v1.10.31 — Data-F9.1: block deletion of a bill that's a client-credit
@@ -696,6 +719,7 @@ app.delete('/api/bills/:id', (req, res) => {
     invalidateCache('bills');
     res.json({ success: true, trashed: true });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1014,16 +1038,29 @@ app.get('/api/expenses', (req, res) => {
 });
 
 app.post('/api/expenses', (req, res) => {
-  const expense = req.body;
+  const expense = req.body || {};
   if (!expense.id) expense.id = 'exp_' + Date.now() + crypto.randomBytes(3).toString('hex');
   const filePath = path.join(DATA_DIR, 'expenses', safeFileName(expense.id) + '.json');
   writeJSON(filePath, expense);
+  const paise = Math.round((Number(expense.amount ?? expense.total) || 0) * 100);
+  if (paise > 0) {
+    const expAcct = String(expense.accountName || expense.category || 'Indirect Expenses').trim();
+    const payAcct = String(expense.paymentMode || expense.mode || 'cash').toLowerCase() === 'cash' ? 'Cash' : 'Bank A/Cs';
+    const d = String(expense.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    postLedgerEntries(db, expense.id, 'expense', d, [
+      { accountName: expAcct, debitPaise: paise, creditPaise: 0 },
+      { accountName: payAcct, debitPaise: 0, creditPaise: paise },
+    ]);
+  } else {
+    reverseVoucherStockAndLedger(db, expense.id);
+  }
   res.json({ success: true, id: expense.id });
 });
 
 app.delete('/api/expenses/:id', (req, res) => {
   const filePath = path.join(DATA_DIR, 'expenses', safeFileName(req.params.id) + '.json');
   deleteFile(filePath);
+  reverseVoucherStockAndLedger(db, req.params.id);
   res.json({ success: true });
 });
 
@@ -1060,16 +1097,45 @@ app.get('/api/receipts', (req, res) => {
 });
 
 app.post('/api/receipts', (req, res) => {
-  const receipt = req.body;
+  const receipt = req.body || {};
   if (!receipt.id) receipt.id = 'rcp_' + Date.now() + crypto.randomBytes(3).toString('hex');
   const filePath = path.join(DATA_DIR, 'receipts', safeFileName(receipt.id) + '.json');
   writeJSON(filePath, receipt);
+
+  const paise = Math.round((Number(receipt.amount) || 0) * 100);
+  if (paise > 0) {
+    const isPayment = receipt.type === 'payment' || receipt.voucherType === 'payment';
+    const cashOrBank = String(receipt.mode || 'cash').toLowerCase() === 'cash' ? 'Cash' : 'Bank A/Cs';
+    const partyAcct = `${isPayment ? 'Sundry Creditors' : 'Sundry Debtors'} — ${receipt.partyName || receipt.clientName || (isPayment ? 'Supplier' : 'Customer')}`;
+    const d = String(receipt.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    postLedgerEntries(db, receipt.id, isPayment ? 'payment' : 'receipt', d, [
+      { accountName: isPayment ? partyAcct : cashOrBank, debitPaise: paise, creditPaise: 0 },
+      { accountName: isPayment ? cashOrBank : partyAcct, debitPaise: 0, creditPaise: paise },
+    ]);
+    if (Array.isArray(receipt.allocations) && receipt.allocations.length > 0) {
+      const folder = isPayment ? 'purchases' : 'bills';
+      for (const alloc of receipt.allocations) {
+        const amt = Number(alloc.amount) || 0;
+        if (!alloc.billId || amt <= 0) continue;
+        const targetPath = path.join(DATA_DIR, folder, safeFileName(alloc.billId) + '.json');
+        const target = readJSON(targetPath, null);
+        if (target) {
+          const prev = Array.isArray(target.payments) ? target.payments.filter((p) => p.voucherId !== receipt.id) : [];
+          target.payments = [...prev, { voucherId: receipt.id, amount: amt, date: d, mode: receipt.mode || 'cash' }];
+          writeJSON(targetPath, target);
+        }
+      }
+    }
+  } else {
+    reverseVoucherStockAndLedger(db, receipt.id);
+  }
   res.json({ success: true, id: receipt.id });
 });
 
 app.delete('/api/receipts/:id', (req, res) => {
   const filePath = path.join(DATA_DIR, 'receipts', safeFileName(req.params.id) + '.json');
   deleteFile(filePath);
+  reverseVoucherStockAndLedger(db, req.params.id);
   res.json({ success: true });
 });
 
@@ -1092,12 +1158,45 @@ app.post('/api/purchases', (req, res) => {
   if (!purchase.id) purchase.id = 'pur_' + Date.now() + crypto.randomBytes(3).toString('hex');
   const filePath = path.join(DATA_DIR, 'purchases', safeFileName(purchase.id) + '.json');
   writeJSON(filePath, purchase);
+
+  const tx = db.transaction(() => {
+    reverseVoucherStockAndLedger(db, purchase.id);
+    const grandPaise = Math.round((Number(purchase.totalAmount ?? purchase.grandTotal ?? purchase.totals?.grandTotal ?? purchase.amount) || 0) * 100);
+    const taxPaise = Math.round((Number(purchase.taxAmount ?? purchase.taxTotal ?? purchase.totals?.taxTotal ?? ((Number(purchase.cgst) || 0) + (Number(purchase.sgst) || 0) + (Number(purchase.igst) || 0))) || 0) * 100);
+    const basePaise = Math.max(0, grandPaise - taxPaise);
+    const d = String(purchase.date || new Date().toISOString().slice(0, 10)).slice(0, 10);
+    const suppAcct = `Sundry Creditors — ${purchase.supplierName || purchase.vendorName || purchase.partyName || 'Supplier'}`;
+    if (grandPaise > 0) {
+      const entries = [
+        { accountName: 'Purchases A/C', debitPaise: basePaise, creditPaise: 0 },
+        ...(taxPaise > 0 ? [{ accountName: 'Input GST', debitPaise: taxPaise, creditPaise: 0 }] : []),
+        { accountName: suppAcct, debitPaise: 0, creditPaise: grandPaise },
+      ];
+      postLedgerEntries(db, purchase.id, 'purchase', d, entries);
+    }
+    const items = Array.isArray(purchase.items) ? purchase.items : [];
+    items.forEach((it, idx) => {
+      if (!it?.productId || !(Number(it.qty) > 0)) return;
+      recordStockMovement(db, {
+        id: `${purchase.id}_pur_${idx}`,
+        itemId: it.productId,
+        branchId: purchase.branchId || 'br_1',
+        qty: Math.abs(Number(it.qty)),
+        costPerUnit: Number(it.rate || it.purchasePrice || 0),
+        voucherId: purchase.id,
+        reason: 'purchase',
+        at: purchase.date || new Date().toISOString(),
+      });
+    });
+  });
+  tx();
   res.json({ success: true, id: purchase.id });
 });
 
 app.delete('/api/purchases/:id', (req, res) => {
   const filePath = path.join(DATA_DIR, 'purchases', safeFileName(req.params.id) + '.json');
   deleteFile(filePath);
+  reverseVoucherStockAndLedger(db, req.params.id);
   res.json({ success: true });
 });
 
@@ -1223,6 +1322,7 @@ app.post('/api/cash-book', (req, res) => {
     writeJSON(filePath, entry);
     res.json({ success: true, id: entry.id, entry });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1235,6 +1335,7 @@ app.delete('/api/cash-book/:id', (req, res) => {
     deleteFile(filePath);
     res.json({ success: true });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1254,9 +1355,19 @@ app.post('/api/vouchers', (req, res) => {
   const filePath = path.join(dir, safeFileName(voucher.id) + '.json');
   if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
   try {
+    makeDir(dir);
     writeJSON(filePath, voucher);
+    if (voucher.type === 'journal' && Array.isArray(voucher.lines) && voucher.lines.length >= 2) {
+      const entries = voucher.lines.map((l) => ({
+        accountName: String(l.accountName || l.account || '').trim() || 'Suspense A/C',
+        debitPaise: Math.round((Number(l.debit) || 0) * 100),
+        creditPaise: Math.round((Number(l.credit) || 0) * 100),
+      }));
+      postLedgerEntries(db, voucher.id, 'journal', String(voucher.date || new Date().toISOString().slice(0, 10)).slice(0, 10), entries);
+    }
     res.json({ success: true, id: voucher.id, voucher });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1267,10 +1378,28 @@ app.delete('/api/vouchers/:id', (req, res) => {
   if (!isPathInside(filePath, dir)) return errRes(res, 400, 'invalid-path');
   try {
     deleteFile(filePath);
+    reverseVoucherStockAndLedger(db, req.params.id);
     res.json({ success: true });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
+});
+
+// F8: Custom ledger/expense accounts under any of the 26 groups
+app.get('/api/books/accounts', (req, res) => {
+  const rows = db.prepare('SELECT payload FROM records WHERE collection = ?').all('ledger_accounts');
+  res.json(rows.map((r) => JSON.parse(r.payload)));
+});
+
+app.post('/api/books/accounts', (req, res) => {
+  const name = String(req.body?.name || '').trim();
+  const group = String(req.body?.group || 'Indirect Expenses').trim();
+  if (!name) return res.status(400).json({ error: 'Account name is required' });
+  const id = req.body?.id || `acc_${name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+  const acct = { id, name, group, createdAt: new Date().toISOString() };
+  upsertRecord(db, 'ledger_accounts', id, acct);
+  res.json({ success: true, account: acct });
 });
 
 // POS Cash Sessions (open/close register with denominations, SL-12)
@@ -1294,6 +1423,7 @@ app.post('/api/cash-sessions', (req, res) => {
     writeJSON(filePath, session);
     res.json({ success: true, id, session });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1317,6 +1447,7 @@ app.post('/api/branches', (req, res) => {
     writeJSON(filePath, branch);
     res.json({ success: true, id, branch });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1355,6 +1486,7 @@ app.post('/api/stock-transfers', (req, res) => {
     enqueueChange(db, { tableName: 'stock-transfers', rowId: id, op: 'upsert', payload: transfer, deviceId: DEVICE_ID });
     res.json({ success: true, id, transfer });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1552,6 +1684,7 @@ app.post('/api/staff', requireLocalhost, (req, res) => {
     upsertRecord(db, 'staff', id, staff);
     res.json({ success: true, id, staff: sanitizeStaff(staff) });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1744,6 +1877,7 @@ app.post('/api/gift-cards', (req, res) => {
     writeJSON(filePath, card);
     res.json({ success: true, id, card });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1780,6 +1914,7 @@ app.post('/api/bank-statements', (req, res) => {
     writeJSON(filePath, statement);
     res.json({ success: true, id: statement.id });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -1792,6 +1927,7 @@ app.delete('/api/bank-statements/:id', (req, res) => {
     deleteFile(filePath);
     res.json({ success: true });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -2595,6 +2731,7 @@ app.post('/api/save-pdf', express.raw({ type: 'application/pdf', limit: '20mb' }
     // install dir to any origin.
     res.json({ saved: true, relPath: path.relative(APP_HOME, filePath).split(path.sep).join('/') });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -2772,6 +2909,7 @@ app.post('/api/trash-pdf', express.json(), (req, res) => {
 
     res.json({ trashed: found });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
@@ -2840,6 +2978,7 @@ app.get('/api/errors-log', (req, res) => {
     if (len < size) lines = lines.slice(1); // first line is cut in half
     res.json({ lines: lines.filter((l) => l.trim()).slice(-100).map((l) => redact(l).slice(0, 500)) });
   } catch (err) {
+    console.error('voucher error:', err?.stack || err);
     errRes(res, 500, 'server-error', err);
   }
 });
