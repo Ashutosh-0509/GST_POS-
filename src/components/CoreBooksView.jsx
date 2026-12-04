@@ -1,7 +1,8 @@
 import { useState, useEffect } from 'react';
-import { BookOpen, Scale, TrendingUp, Calendar, FileText, ShieldCheck, History } from 'lucide-react';
+import { BookOpen, Scale, TrendingUp, Calendar, FileText, ShieldCheck, History, KeyRound } from 'lucide-react';
 import {
   getFinancialStatementsData, getDayBookData, getAccountLedgerData, verifyBooksData, getAuditLogData,
+  exportRecoveryKey, restoreBooksWithKey,
   getReportingPeriod, REPORTING_PERIOD_CHANGED_EVENT, getActiveBranchId, BRANCH_CHANGED_EVENT,
 } from '../store';
 import { formatCurrency } from '../utils';
@@ -27,6 +28,10 @@ export default function CoreBooksView() {
   const [ledgerRows, setLedgerRows] = useState([]);
   const [auditRows, setAuditRows] = useState([]);
   const [verifyResult, setVerifyResult] = useState(null);
+  const [recoveryKeyShown, setRecoveryKeyShown] = useState('');
+  const [showRestoreBox, setShowRestoreBox] = useState(false);
+  const [restoreKeyInput, setRestoreKeyInput] = useState('');
+  const [restoreFileB64, setRestoreFileB64] = useState('');
 
   useEffect(() => {
     const onP = (e) => setPeriod(e.detail || getReportingPeriod());
@@ -64,6 +69,39 @@ export default function CoreBooksView() {
     }
   };
 
+  const handleExportRecoveryKey = async () => {
+    try {
+      const res = await exportRecoveryKey();
+      setRecoveryKeyShown(res.dbKey || '');
+      toast('Recovery key loaded (Owner-only). Print or store offline safely.', 'info');
+    } catch (err) {
+      toast(err.message || 'Only Owner can export recovery key', 'error');
+    }
+  };
+
+  const handleRestoreFilePick = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const b64 = String(reader.result || '').split(',')[1] || '';
+      setRestoreFileB64(b64);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRestoreWithKey = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await restoreBooksWithKey(restoreKeyInput, restoreFileB64);
+      setVerifyResult(res.invariants);
+      setShowRestoreBox(false);
+      toast('Encrypted books restored and verified!', 'success');
+    } catch (err) {
+      toast(err.message || 'Restore failed', 'error');
+    }
+  };
+
   const tb = statements?.trialBalance;
   const pnl = statements?.pnl;
   const bs = statements?.balanceSheet;
@@ -74,11 +112,42 @@ export default function CoreBooksView() {
         title="Core Books & Financial Statements"
         subtitle="SQLite Double-Entry Ledger · Trial Balance, P&L, Balance Sheet, Day Book & Account Ledger"
         actions={
-          <button type="button" className="btn btn-secondary btn-sm" onClick={handleVerifyBooks}>
-            <ShieldCheck size={15} /> Verify Books
-          </button>
+          <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleVerifyBooks}>
+              <ShieldCheck size={15} /> Verify Books
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={handleExportRecoveryKey}>
+              <KeyRound size={15} /> Export Recovery Key
+            </button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowRestoreBox(v => !v)}>
+              Restore on New PC
+            </button>
+          </div>
         }
       />
+
+      {recoveryKeyShown && (
+        <div className="notice notice-warn" style={{ marginBottom: '0.85rem' }}>
+          <div>
+            <strong>Database Recovery Key (Owner-only — keep offline):</strong>
+            <div style={{ fontFamily: 'monospace', wordBreak: 'break-all', margin: '0.35rem 0', fontSize: '0.85rem' }}>{recoveryKeyShown}</div>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>Print Key</button>{' '}
+            <button type="button" className="btn btn-primary btn-sm" onClick={() => setRecoveryKeyShown('')}>Hide</button>
+          </div>
+        </div>
+      )}
+
+      {showRestoreBox && (
+        <form onSubmit={handleRestoreWithKey} className="card" style={{ marginBottom: '0.85rem', display: 'grid', gap: '0.5rem' }}>
+          <strong>Restore Encrypted Books (`books.db`) on a New PC</strong>
+          <input type="text" className="input" placeholder="Paste Database Recovery Key" value={restoreKeyInput} onChange={e => setRestoreKeyInput(e.target.value)} required />
+          <input type="file" accept=".db" onChange={handleRestoreFilePick} required />
+          <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowRestoreBox(false)}>Cancel</button>
+            <button type="submit" className="btn btn-primary btn-sm">Restore &amp; Verify</button>
+          </div>
+        </form>
+      )}
 
       {verifyResult && (
         <div className={`notice ${verifyResult.ok ? 'notice-info' : 'notice-danger'}`} style={{ marginBottom: '0.85rem' }}>

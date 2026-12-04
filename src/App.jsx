@@ -30,7 +30,7 @@ import UpdateOverlay from './components/UpdateOverlay';
 import { releaseNoteTitles } from './utils/changelog';
 import ErrorBoundary from './components/ErrorBoundary';
 import ConfirmModalContainer, { promptAction } from './components/ConfirmModal';
-import WelcomeGuide from './components/WelcomeGuide';
+import CompanyStartWizard from './components/CompanyStartWizard';
 import { WhatsNewAfterUpdate, SEEN_KEY as WHATS_NEW_SEEN_KEY } from './components/WhatsNewSlides';
 const SettingsView = lazy(() => import('./components/SettingsView'));
 // v1.10.86 - loaded on first Ctrl+K (it carries the How do I… list and the help index).
@@ -938,10 +938,13 @@ function App() {
   if (showWelcome) {
     return (
       <>
-        <WelcomeGuide onComplete={(p) => {
-          if (p) setProfile(p);
-          setShowWelcome(false);
-        }} />
+        <CompanyStartWizard
+          profiles={allProfiles}
+          onComplete={(p) => {
+            if (p) setProfile(p);
+            setShowWelcome(false);
+          }}
+        />
         {/* v1.10.86 - mounted (and blocked) during the welcome so a new install
             marks this version's slides as seen: none right after setup. */}
         <WhatsNewAfterUpdate blocked />

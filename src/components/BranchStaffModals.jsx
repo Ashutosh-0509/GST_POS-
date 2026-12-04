@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { X, ArrowLeftRight, CheckCircle, XCircle, PackageCheck, Users, KeyRound, Plus } from 'lucide-react';
 import {
   getBranches, getStockTransfers, saveStockTransfer, getAllProducts,
-  getStaffList, getStaffStatus, setupOwnerPin, verifyStaffPin, saveStaffMember, setActiveStaff, setStaffToken,
+  getStaffList, getStaffStatus, setupOwnerPin, recoverOwnerPin, verifyStaffPin, saveStaffMember, setActiveStaff, setStaffToken,
 } from '../store';
 import { validateStockTransfer, transitionTransfer, getBranchStockMap } from '../utils/branches';
 import { STAFF_ROLES, validateStaffMember, canApproveTransfer } from '../utils/staffAuth';
@@ -192,6 +192,10 @@ export function CashierSwitchModal({ activeStaff, onSwitch, onClose }) {
   const [needsOwnerSetup, setNeedsOwnerSetup] = useState(false);
   const [ownerName, setOwnerName] = useState('Owner');
   const [ownerPin, setOwnerPin] = useState('');
+  const [shownRecoveryCode, setShownRecoveryCode] = useState('');
+  const [showRecoverForm, setShowRecoverForm] = useState(false);
+  const [recCode, setRecCode] = useState('');
+  const [recNewPin, setRecNewPin] = useState('');
   const [pin, setPin] = useState('');
   const [showAdd, setShowAdd] = useState(false);
   const [name, setName] = useState('');
@@ -213,11 +217,29 @@ export function CashierSwitchModal({ activeStaff, onSwitch, onClose }) {
       setStaffToken(res.token);
       setActiveStaff(res.staff);
       onSwitch(res.staff);
-      toast('Owner PIN configured and hashed!', 'success');
+      if (res.recoveryCode) setShownRecoveryCode(res.recoveryCode);
+      toast('Owner PIN configured! Save your one-time recovery code.', 'success');
       setOwnerPin('');
       await load();
     } catch (err) {
       toast(err.message || 'Could not set Owner PIN', 'error');
+    }
+  };
+
+  const handleRecoverOwner = async (e) => {
+    e.preventDefault();
+    try {
+      const res = await recoverOwnerPin(recCode, recNewPin);
+      setStaffToken(res.token);
+      setActiveStaff(res.staff);
+      onSwitch(res.staff);
+      setShowRecoverForm(false);
+      setRecCode('');
+      setRecNewPin('');
+      if (res.nextRecoveryCode) setShownRecoveryCode(res.nextRecoveryCode);
+      toast('Owner PIN reset! Save your new one-time recovery code.', 'success');
+    } catch (err) {
+      toast(err.message || 'Invalid recovery code', 'error');
     }
   };
 
@@ -260,6 +282,17 @@ export function CashierSwitchModal({ activeStaff, onSwitch, onClose }) {
           Current user: <strong>{activeStaff?.name || 'Owner'}</strong> ({activeStaff?.role || 'owner'})
         </p>
 
+        {shownRecoveryCode && (
+          <div className="notice notice-warn" style={{ marginBottom: '0.85rem' }}>
+            <div>
+              <strong>Save Your One-Time Owner Recovery Code (shown once):</strong>
+              <div style={{ fontSize: '1.1rem', fontFamily: 'monospace', fontWeight: 700, margin: '0.35rem 0' }}>{shownRecoveryCode}</div>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => window.print()}>Print</button>{' '}
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setShownRecoveryCode('')}>I Saved It</button>
+            </div>
+          </div>
+        )}
+
         {needsOwnerSetup ? (
           <form onSubmit={handleSetupOwner} className="surface-card" style={{ padding: '0.75rem', marginBottom: '0.85rem', display: 'grid', gap: '0.5rem' }}>
             <strong style={{ fontSize: '0.85rem' }}>First-Run Security: Set Owner PIN</strong>
@@ -268,10 +301,22 @@ export function CashierSwitchModal({ activeStaff, onSwitch, onClose }) {
             <button type="submit" className="btn btn-primary btn-sm">Set Owner PIN</button>
           </form>
         ) : (
-          <form onSubmit={handlePinLogin} style={{ display: 'flex', gap: '0.5rem', marginBottom: '0.85rem' }}>
-            <input type="password" className="input" placeholder="Enter 4-8 digit staff PIN" value={pin} onChange={e => setPin(e.target.value)} autoFocus required />
-            <button type="submit" className="btn btn-primary btn-sm">Switch</button>
-          </form>
+          <div style={{ marginBottom: '0.85rem' }}>
+            <form onSubmit={handlePinLogin} style={{ display: 'flex', gap: '0.5rem' }}>
+              <input type="password" className="input" placeholder="Enter 4-8 digit staff PIN" value={pin} onChange={e => setPin(e.target.value)} autoFocus required />
+              <button type="submit" className="btn btn-primary btn-sm">Switch</button>
+            </form>
+            <button type="button" className="btn-link" style={{ fontSize: '0.75rem', marginTop: '0.35rem' }} onClick={() => setShowRecoverForm(v => !v)}>
+              {showRecoverForm ? 'Hide recovery' : 'Forgot Owner PIN? Use Recovery Code'}
+            </button>
+            {showRecoverForm && (
+              <form onSubmit={handleRecoverOwner} className="surface-card" style={{ padding: '0.6rem', marginTop: '0.45rem', display: 'grid', gap: '0.4rem' }}>
+                <input type="text" className="input" placeholder="Recovery Code (REC-XXXX-XXXX)" value={recCode} onChange={e => setRecCode(e.target.value)} required />
+                <input type="password" className="input" placeholder="New 4-8 digit Owner PIN" value={recNewPin} onChange={e => setRecNewPin(e.target.value)} required />
+                <button type="submit" className="btn btn-primary btn-sm">Reset Owner PIN</button>
+              </form>
+            )}
+          </div>
         )}
 
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>

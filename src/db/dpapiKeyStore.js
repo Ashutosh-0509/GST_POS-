@@ -99,3 +99,22 @@ export function loadOrCreateSecrets(legacyDataDir = '') {
   fs.writeFileSync(fallbackFile, payload, { encoding: 'utf8', mode: 0o600 });
   return { dbKey, sessionSecret, storage: 'user-home-0600' };
 }
+
+export function saveDbKeyToKeystore(newDbKey, sessionSecretOverride = '') {
+  const dir = keystoreDir();
+  fs.mkdirSync(dir, { recursive: true });
+  const existing = loadOrCreateSecrets();
+  const payload = JSON.stringify({
+    dbKey: String(newDbKey || '').trim(),
+    sessionSecret: sessionSecretOverride || existing.sessionSecret || crypto.randomBytes(32).toString('hex'),
+  });
+  const dpapiFile = path.join(dir, 'secrets.dpapi');
+  const fallbackFile = path.join(dir, 'secrets.key');
+  const dpapiProtected = protectWithDpapi(payload);
+  if (dpapiProtected) {
+    fs.writeFileSync(dpapiFile, dpapiProtected, { encoding: 'utf8', mode: 0o600 });
+    return 'dpapi';
+  }
+  fs.writeFileSync(fallbackFile, payload, { encoding: 'utf8', mode: 0o600 });
+  return 'user-home-0600';
+}

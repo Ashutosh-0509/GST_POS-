@@ -113,6 +113,34 @@
     "test:design": "node tests/design-check.mjs",
     "test:upgrade": "node scripts/upgrade-check.mjs"
   },
+  "build": {
+    "appId": "com.billbookpro.gstpos",
+    "productName": "Billbook Pro",
+    "directories": {
+      "output": "release-build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "server.js",
+      "src/db/**/*",
+      "src/utils/**/*",
+      "src/utils.js",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false
+    }
+  },
   "dependencies": {
     "@fontsource/inter": "^5.3.0",
     "better-sqlite3-multiple-ciphers": "^13.2.0",

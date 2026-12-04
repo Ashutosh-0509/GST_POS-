@@ -1,12 +1,18 @@
 // Server-only PIN hashing using Node's built-in scrypt + timingSafeEqual.
 import crypto from 'crypto';
 
-export function hashPin(pin) {
-  const clean = String(pin || '').trim();
-  if (!/^\d{4,8}$/.test(clean)) throw new Error('PIN must be 4 to 8 digits');
+export function hashSecret(secret) {
+  const clean = String(secret || '').trim();
+  if (!clean) throw new Error('Secret cannot be empty');
   const salt = crypto.randomBytes(16).toString('hex');
   const derived = crypto.scryptSync(clean, salt, 32).toString('hex');
   return `scrypt$${salt}$${derived}`;
+}
+
+export function hashPin(pin) {
+  const clean = String(pin || '').trim();
+  if (!/^\d{4,8}$/.test(clean)) throw new Error('PIN must be 4 to 8 digits');
+  return hashSecret(clean);
 }
 
 export function verifyPinHash(pin, stored) {

@@ -21,8 +21,9 @@ import { DEFAULT_BRANCHES, validateBranch, validateStockTransfer } from './src/u
 import { DEFAULT_STAFF, validateStaffMember, sanitizeStaff, canApproveTransfer, canCancelOrDeleteBill, checkDiscountAllowed, maxDiscountForStaff } from './src/utils/staffAuth.js';
 import { validateGiftCard } from './src/utils/loyaltyAndOffers.js';
 import { resolveDbKey, openEncryptedDb, migrateJsonDirToSqlite, upsertRecord, postBillAtomic, deleteBillAtomic, verifyBooksInvariants, writeAuditLog, getTrialBalance } from './src/db/sqliteStore.js';
-import { hashPin, verifyPinHash, setSessionSecret, issueSessionToken, verifySessionToken } from './src/db/pinCrypto.js';
-import { loadOrCreateSecrets } from './src/db/dpapiKeyStore.js';
+import { hashPin, hashSecret, verifyPinHash, setSessionSecret, issueSessionToken, verifySessionToken } from './src/db/pinCrypto.js';
+import { loadOrCreateSecrets, saveDbKeyToKeystore } from './src/db/dpapiKeyStore.js';
+import { SAMPLE_PROFILE, buildSampleItems, buildSampleBills } from './src/utils/sampleCompany.js';
 import { buildBillLedgerEntries, computeFinancialStatements } from './src/utils/coreBooks.js';
 import { uuidv7, makeHlc, enqueueChange, getPendingChanges, applySyncBatch, markChangesSynced, isVisibleToBranchScope } from './src/utils/syncEngine.js';
 import { validatePurchasePayments } from './src/utils/purchasePayments.js';
@@ -60,7 +61,7 @@ const DATA_DIR = path.join(APP_HOME, 'data');
 const DB_PATH = path.join(DATA_DIR, 'books.db');
 const _secrets = loadOrCreateSecrets(DATA_DIR);
 setSessionSecret(_secrets.sessionSecret);
-const db = openEncryptedDb(DB_PATH, _secrets.dbKey);
+let db = openEncryptedDb(DB_PATH, _secrets.dbKey);
 try { migrateJsonDirToSqlite(DATA_DIR, db); } catch { /* first-run or already migrated */ }
 const DEVICE_ID_PATH = path.join(DATA_DIR, 'device-id.txt');
 const DEVICE_ID = (() => {
@@ -1289,13 +1290,47 @@ app.post('/api/staff/setup-owner', (req, res) => {
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
   };
+  const recoveryCode = `REC-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const dir = path.join(DATA_DIR, 'staff');
   if (!fs.existsSync(dir)) makeDir(dir);
   const filePath = path.join(dir, safeFileName(id) + '.json');
   writeJSON(filePath, owner);
   invalidateCache('staff');
   upsertRecord(db, 'staff', id, owner);
-  res.json({ success: true, staff: sanitizeStaff(owner), token: issueSessionToken(owner) });
+  db.prepare("INSERT OR REPLACE INTO kv_meta (key, value, updated_at) VALUES ('owner_recovery_hash', ?, ?)").run(
+    hashSecret(recoveryCode),
+    new Date().toISOString(),
+  );
+  res.json({ success: true, staff: sanitizeStaff(owner), token: issueSessionToken(owner), recoveryCode });
+});
+
+app.post('/api/staff/recover-owner', (req, res) => {
+  const code = String(req.body?.recoveryCode || '').trim().toUpperCase();
+  const newPin = String(req.body?.newPin || '').trim();
+  if (!/^\d{4,8}$/.test(newPin)) return res.status(400).json({ error: 'New PIN must be 4 to 8 digits', code: 'bad-request' });
+  const row = db.prepare("SELECT value FROM kv_meta WHERE key = 'owner_recovery_hash'").get();
+  if (!row?.value || !verifyPinHash(code, row.value)) {
+    try { writeAuditLog(db, { action: 'owner-recovery-failed', entityType: 'staff-auth', entityId: 'owner', actorName: pinDeviceKey(req) }); } catch { /* ignore */ }
+    return res.status(401).json({ error: 'Invalid recovery code', code: 'invalid-recovery-code' });
+  }
+  const owner = getStaffRecords().find(s => s.role === 'owner');
+  if (!owner) return res.status(404).json({ error: 'Owner account not found' });
+  const updated = { ...owner, pinHash: hashPin(newPin), updatedAt: new Date().toISOString() };
+  const dir = path.join(DATA_DIR, 'staff');
+  if (!fs.existsSync(dir)) makeDir(dir);
+  writeJSON(path.join(dir, safeFileName(owner.id) + '.json'), updated);
+  invalidateCache('staff');
+  upsertRecord(db, 'staff', owner.id, updated);
+  pinAttempts.clear();
+
+  // Rotate one-time recovery code
+  const nextRecoveryCode = `REC-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  db.prepare("INSERT OR REPLACE INTO kv_meta (key, value, updated_at) VALUES ('owner_recovery_hash', ?, ?)").run(
+    hashSecret(nextRecoveryCode),
+    new Date().toISOString(),
+  );
+  writeAuditLog(db, { action: 'owner-pin-recovered', entityType: 'staff-auth', entityId: owner.id, actorId: owner.id, actorName: owner.name });
+  res.json({ success: true, staff: sanitizeStaff(updated), token: issueSessionToken(updated), nextRecoveryCode });
 });
 
 const PIN_MAX_TRIES = 5;
@@ -1418,6 +1453,105 @@ app.get('/api/books/verify', (req, res) => {
 app.get('/api/books/audit-log', (req, res) => {
   const rows = db.prepare('SELECT * FROM audit_log ORDER BY at DESC LIMIT 200').all();
   res.json(rows);
+});
+
+// DPAPI Key Recovery: Owner-only export & restore on a new PC
+app.get('/api/books/recovery-key', (req, res) => {
+  const staffList = getStaffRecords();
+  if (staffList.length > 0) {
+    const acting = resolveActingStaff(req);
+    if (acting?.role !== 'owner') {
+      return res.status(403).json({ error: 'Only the Owner can export the database recovery key.', code: 'forbidden-role' });
+    }
+  }
+  try { writeAuditLog(db, { action: 'recovery-key-exported', entityType: 'security', entityId: 'dbKey', actorName: 'Owner' }); } catch { /* ignore */ }
+  res.json({ ok: true, dbKey: _secrets.dbKey, storage: _secrets.storage });
+});
+
+app.post('/api/books/restore-with-key', (req, res) => {
+  const staffList = getStaffRecords();
+  if (staffList.length > 0) {
+    const acting = resolveActingStaff(req);
+    if (acting?.role !== 'owner') {
+      return res.status(403).json({ error: 'Only the Owner can restore encrypted books.', code: 'forbidden-role' });
+    }
+  }
+  const dbKey = String(req.body?.dbKey || '').trim();
+  const dbBase64 = String(req.body?.dbBase64 || '').trim();
+  if (!dbKey || !dbBase64) {
+    return res.status(400).json({ error: 'Both recovery key (dbKey) and database file (dbBase64) are required', code: 'bad-request' });
+  }
+  const stagePath = path.join(DATA_DIR, `books.restore.${Date.now()}.db`);
+  let testDb = null;
+  try {
+    fs.writeFileSync(stagePath, Buffer.from(dbBase64, 'base64'));
+    testDb = openEncryptedDb(stagePath, dbKey);
+    const inv = verifyBooksInvariants(testDb);
+    testDb.close();
+    testDb = null;
+    if (!inv.ok) {
+      try { fs.unlinkSync(stagePath); } catch { /* ignore */ }
+      return res.status(400).json({ error: 'Restored database failed integrity checks', invariants: inv });
+    }
+    try { db.close(); } catch { /* ignore */ }
+    for (const ext of ['', '-wal', '-shm']) {
+      try { if (ext) fs.unlinkSync(DB_PATH + ext); } catch { /* ignore */ }
+    }
+    fs.renameSync(stagePath, DB_PATH);
+    saveDbKeyToKeystore(dbKey, _secrets.sessionSecret);
+    _secrets.dbKey = dbKey;
+    db = openEncryptedDb(DB_PATH, dbKey);
+    res.json({ ok: true, invariants: verifyBooksInvariants(db) });
+  } catch (err) {
+    try { testDb?.close(); } catch { /* ignore */ }
+    try { fs.unlinkSync(stagePath); } catch { /* ignore */ }
+    if (!db.open) {
+      try { db = openEncryptedDb(DB_PATH, _secrets.dbKey); } catch { /* ignore */ }
+    }
+    res.status(400).json({ error: `Could not decrypt/restore books: ${err.message}`, code: 'restore-failed' });
+  }
+});
+
+// F1 & F2: Initialize default ledgers/units & Sample Company loader
+app.post('/api/companies/init-defaults', (req, res) => {
+  const defaultLedgers = [
+    ['Cash', 'Cash-in-hand'],
+    ['Bank A/Cs', 'Bank A/Cs'],
+    ['Sales A/C', 'Sales A/C'],
+    ['Purchases A/C', 'Purchases A/C'],
+    ['Round Off', 'Indirect Expenses'],
+  ];
+  const stmt = db.prepare('INSERT OR IGNORE INTO accounts (name, group_name, opening_dr_paise, opening_cr_paise) VALUES (?, ?, 0, 0)');
+  for (const [name, grp] of defaultLedgers) stmt.run(name, grp);
+  res.json({ ok: true, ledgers: defaultLedgers.map(x => x[0]), trialBalance: getTrialBalance(db) });
+});
+
+app.post('/api/companies/load-sample', (req, res) => {
+  const reset = req.query.reset === '1' || req.query.reset === 'true';
+  const prodDir = path.join(DATA_DIR, 'products');
+  const billDir = path.join(DATA_DIR, 'bills');
+  if (!fs.existsSync(prodDir)) makeDir(prodDir);
+  if (!fs.existsSync(billDir)) makeDir(billDir);
+  const items = buildSampleItems();
+  const bills = buildSampleBills();
+  if (reset) {
+    for (const it of items) { try { fs.unlinkSync(path.join(prodDir, `${it.id}.json`)); } catch { /* ignore */ } }
+    for (const b of bills) { try { fs.unlinkSync(path.join(billDir, `${b.id}.json`)); } catch { /* ignore */ } }
+  }
+  for (const it of items) {
+    const p = path.join(prodDir, `${it.id}.json`);
+    if (reset || !fs.existsSync(p)) writeJSON(p, it);
+    upsertRecord(db, 'products', it.id, it);
+  }
+  for (const b of bills) {
+    const p = path.join(billDir, `${b.id}.json`);
+    if (reset || !fs.existsSync(p)) writeJSON(p, b);
+    upsertRecord(db, 'bills', b.id, b);
+  }
+  invalidateCache('products');
+  invalidateCache('bills');
+  writeJSON(PROFILE_PATH, SAMPLE_PROFILE);
+  res.json({ ok: true, profile: SAMPLE_PROFILE, itemCount: items.length, billCount: bills.length });
 });
 
 // Offline-First Sync Engine (BUILD_SPEC 4.4)
@@ -1739,15 +1873,6 @@ const pinTries = createTryLimiter();
 const networkPinTries = createTryLimiter();
 const currentLock = () => {
   const meta = readJSON(META_PATH, {});
-  const reset = RESET_PIN_FILES.filter((f) => fs.existsSync(f));
-  if (reset.length) {
-    if (meta[LOCK_KEY]) { delete meta[LOCK_KEY]; writeJSON(META_PATH, meta); }
-    for (const f of reset) { try { fs.unlinkSync(f); } catch { /* removed already */ } }
-    console.log('[lock] RESET-PIN file found: PIN lock removed');
-    // v1.10.85 - no PIN, no phone access (as when the PIN is turned off).
-    if (phoneState.enabled) { savePhoneState({ ...phoneState, enabled: false }); stopPhoneListener(); }
-    return null;
-  }
   return meta[LOCK_KEY] || null;
 };
 // Checks a PIN; answers the response itself (and returns false) when it is
@@ -1780,12 +1905,7 @@ const RESET_PIN_FOLDER = APP_HOME === __dirname && path.basename(__dirname) === 
 // opens the folder; making the file is still done by the person at this PC.
 // PC-only like every /api/control-panel/ route (phoneAccess.js isPcOnly).
 app.post('/api/control-panel/open-reset-folder', (req, res) => {
-  try {
-    if (isWindows) spawn('explorer.exe', [RESET_PIN_FOLDER], { detached: true }).unref();
-    else if (process.platform === 'darwin') spawn('open', [RESET_PIN_FOLDER], { detached: true }).unref();
-    else spawn('xdg-open', [RESET_PIN_FOLDER], { detached: true }).unref();
-    res.json({ ok: true });
-  } catch (e) { res.json({ ok: false, error: e.message }); }
+  res.status(410).json({ ok: false, error: 'RESET-PIN file reset has been disabled. Use the Owner Recovery Code instead.' });
 });
 
 app.post('/api/lock/verify', (req, res) => {
@@ -3079,7 +3199,7 @@ const BILL_TRASH_DIR = path.join(DATA_DIR, 'trash');
 // Never copied into a backup (or the pre-restore snapshot), so a restore never
 // touches them either. v1.10.85 - phone-access: the HTTPS private key and the
 // paired devices stay on this PC (a backup can travel: a USB drive, Drive).
-const NOT_BACKED_UP = new Set(['backups', 'errors.log', 'port.txt', LOCK_NAME, 'phone-access']);
+const NOT_BACKED_UP = new Set(['backups', 'errors.log', 'port.txt', LOCK_NAME, 'phone-access', 'books.db-wal', 'books.db-shm']);
 function ensureDir(p) { if (!fs.existsSync(p)) makeDir(p); }
 
 function copyDirRecursive(src, dst) {
@@ -3194,6 +3314,7 @@ function backupSourceDir(date) {
 function runDailyBackup() {
   try {
     ensureDir(BACKUPS_DIR);
+    try { db.pragma('wal_checkpoint(TRUNCATE)'); } catch { /* ignore */ }
     const today = todayLocalIso();
     const target = path.join(BACKUPS_DIR, today);
     // Returns the copy's promise, so POST /api/backup-folder can report it.
@@ -3315,6 +3436,10 @@ app.post('/api/backups/:date/restore', (req, res) => {
 
     // Now do the restore. Track what we replaced so rollback knows
     // which dirs to nuke first.
+    try { db.close(); } catch { /* ignore */ }
+    for (const ext of ['-wal', '-shm']) {
+      try { fs.unlinkSync(DB_PATH + ext); } catch { /* ignore */ }
+    }
     const backupEntries = fs.readdirSync(backupDir, { withFileTypes: true });
     for (const entry of backupEntries) {
       const src = path.join(backupDir, entry.name);
@@ -3331,6 +3456,7 @@ app.post('/api/backups/:date/restore', (req, res) => {
       }
       restoredDirs.push(entry.name);
     }
+    db = openEncryptedDb(DB_PATH, _secrets.dbKey);
     {
       const restoredMeta = withLock(readJSON(META_PATH, {}), lockBefore);
       if (backupFolderBefore) restoredMeta[BACKUP_FOLDER_KEY] = backupFolderBefore;

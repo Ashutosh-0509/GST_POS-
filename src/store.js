@@ -1076,8 +1076,13 @@ export const getStaffList = () => apiFetch(`${API}/staff`);
 export const getStaffStatus = () => apiFetch(`${API}/staff/status`);
 export const setupOwnerPin = (name, pin, seriesPrefix = 'OWN') =>
   apiFetch(`${API}/staff/setup-owner`, { method: 'POST', body: JSON.stringify({ name, pin, seriesPrefix }) });
+export const recoverOwnerPin = (recoveryCode, newPin) =>
+  apiFetch(`${API}/staff/recover-owner`, { method: 'POST', body: JSON.stringify({ recoveryCode, newPin }) });
 export const verifyStaffPin = (pin) =>
   apiFetch(`${API}/staff/verify-pin`, { method: 'POST', body: JSON.stringify({ pin }) });
+export const exportRecoveryKey = () => apiFetch(`${API}/books/recovery-key`);
+export const restoreBooksWithKey = (dbKey, dbBase64) =>
+  apiFetch(`${API}/books/restore-with-key`, { method: 'POST', body: JSON.stringify({ dbKey, dbBase64 }) });
 export const saveStaffMember = (staff) => apiFetch(`${API}/staff`, { method: 'POST', body: JSON.stringify(staff) });
 export const getGiftCards = () => apiFetch(`${API}/gift-cards`);
 export const saveGiftCard = (card) => apiFetch(`${API}/gift-cards`, { method: 'POST', body: JSON.stringify(card) });
