@@ -1,10 +1,10 @@
 import { useState } from 'react';
 import { Building2, FolderOpen, FlaskConical, Plus, ArrowLeft, RotateCcw } from 'lucide-react';
-import { saveProfile, saveBusinessProfile, getAllProfilesWithHidden } from '../store';
+import { saveProfile, saveBusinessProfile, getAllProfilesWithHidden, setBusinessType as saveSelectedBusinessType, getEnabledModules, setEnabledModules } from '../store';
 import { validateTaxId, getStatesForCountry, decodeGstin } from '../utils';
+import { BUSINESS_TYPES, applyBusinessType } from '../utils/businessTypes';
 import { toast } from './Toast';
 
-const BUSINESS_TYPES = ['Retailer', 'Wholesaler', 'Trader', 'Manufacturer', 'Service'];
 const GST_SCHEMES = ['Regular', 'Composition', 'Unregistered'];
 
 export default function CompanyStartWizard({ profiles = [], onComplete, onClose }) {
@@ -15,7 +15,7 @@ export default function CompanyStartWizard({ profiles = [], onComplete, onClose 
   // F2 Create Company fields
   const [businessName, setBusinessName] = useState('');
   const [country, setCountry] = useState('India');
-  const [businessType, setBusinessType] = useState('Retailer');
+  const [businessType, setBusinessType] = useState(BUSINESS_TYPES[0]?.id || 'retail_shop');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
@@ -66,6 +66,8 @@ export default function CompanyStartWizard({ profiles = [], onComplete, onClose 
       };
       await saveProfile(profile);
       await saveBusinessProfile(profile).catch(() => {});
+      saveSelectedBusinessType(businessType);
+      setEnabledModules(applyBusinessType(businessType, getEnabledModules()));
       await fetch('/api/companies/init-defaults', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -193,7 +195,7 @@ export default function CompanyStartWizard({ profiles = [], onComplete, onClose 
               <label className="form-group">
                 <span className="form-label">Business Type</span>
                 <select className="input" value={businessType} onChange={e => setBusinessType(e.target.value)}>
-                  {BUSINESS_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                  {BUSINESS_TYPES.map(t => <option key={t.id} value={t.id}>{t.label}</option>)}
                 </select>
               </label>
               <label className="form-group">

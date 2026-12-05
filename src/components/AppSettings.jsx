@@ -184,76 +184,14 @@ function TechDetails({ status }) {
 
 // Check for updates + the one Update Now (the progress window, UpdateOverlay
 // in App.jsx, shows the steps; the page reloads on the new version).
-function UpdateRow({ act, status }) {
-  const [info, setInfo] = useState(null);
-  const [checking, setChecking] = useState(false);
-  const { busy, setBusy, setLastResult, can, label } = act;
-
-  const check = async () => {
-    setChecking(true);
-    try {
-      const data = await (await fetch('/api/check-update?now=1')).json();
-      setInfo(data);
-      if (data.updateAvailable) toast(`Update available: v${data.latest}`, 'info');
-      else if (data.error) toast('Could not check for updates. Check internet connection.', 'warning');
-      else toast('You are on the latest version!', 'success');
-    } catch {
-      toast('Could not check for updates.', 'error');
-    }
-    setChecking(false);
-  };
-  // v1.10.84 - Windows Setup copy: the new Setup installs the update.
-  // A copy that cannot update itself keeps its message (hint) and download link.
-  const updateNow = async () => {
-    setBusy('update');
-    setLastResult(null);
-    const r = await runUpdateNow();
-    if (!r.ok) setLastResult({ action: 'update', ...r });
-    if (r.hint) toast(`Update failed — ${r.error}`, 'error', 10000);
-    setBusy(null);
-  };
-
-  const pcOnly = status?.code === 'pc-only';
+function UpdateRow() {
   return (
-    <>
-      {status && !status.error && !status.controlScriptsAvailable && !status.installed && (
-        <div className="notice notice-warn" style={{ marginBottom: '1rem' }}>
-          <AlertCircle size={18} />
-          <div>
-            <strong>Update and backup scripts not found.</strong> <HelpButton title="Update and backup scripts not found" doc="settings#scripts-missing" size={16} /> They come with the downloaded ZIP, in the
-            <code> _system</code> folder next to the app. If you started the app from source code, or copied it
-            without those files, download the latest ZIP from GitHub. Your data can still be saved with
-            <em> Export Backup…</em> on the Data &amp; Backups tab.
-          </div>
-        </div>
-      )}
-      <div className="flex gap-4 items-center" style={{ flexWrap: 'wrap' }}>
-        <button type="button" className="btn btn-secondary" disabled={checking} onClick={check}>
-          <RefreshCw size={18} className={checking ? 'spin' : ''} /> {checking ? 'Checking...' : 'Check for Updates'}
-        </button>
-        {!pcOnly && !info?.updateHint && (
-          <button type="button" className="btn btn-primary" disabled={!!busy || !can('update')} onClick={updateNow}>
-            <Download size={18} /> {label('update', 'Update Now', 'Updating…')}
-          </button>
-        )}
-        {info && (
-          <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-            Current: v{info.current}{info.latest ? ` | Latest: v${info.latest}` : ''}
-          </span>
-        )}
+    <div className="notice notice-info" style={{ marginBottom: '0.5rem' }}>
+      <AlertCircle size={18} />
+      <div>
+        <strong>JS Billbook Updates</strong> — Automatic upstream updates are disabled in this build. Updates will only be served from our own release feed when enabled.
       </div>
-      <p className="field-hint" style={{ marginBottom: 0 }}>Your data is backed up first and is never touched by an update.</p>
-      {info?.updateAvailable && (
-        <div className="update-available-box">
-          <p><strong>New version v{info.latest} is available!</strong></p>
-          {info.updateHint && (
-            <p>{info.updateHint}{info.downloadUrl
-              ? <> <a href={info.downloadUrl} target="_blank" rel="noopener noreferrer">Download the new Mac app</a></>
-              : info.releaseUrl && <> <a href={info.releaseUrl} target="_blank" rel="noopener noreferrer">Open the release page</a></>}</p>
-          )}
-        </div>
-      )}
-    </>
+    </div>
   );
 }
 

@@ -1060,12 +1060,13 @@ const ACTIVE_STAFF_KEY = 'gst_activeStaff';
 const STAFF_TOKEN_KEY = 'gst_staffToken';
 const CUSTOMER_GROUPS_KEY = 'gst_customerGroups';
 
-export const getStaffToken = () => {
-  try { return localStorage.getItem(STAFF_TOKEN_KEY) || ''; } catch { return ''; }
-};
+let _inMemoryStaffToken = '';
+let _inMemoryActiveStaff = null;
+
+export const getStaffToken = () => _inMemoryStaffToken;
 export const setStaffToken = (token) => {
-  try { localStorage.setItem(STAFF_TOKEN_KEY, token || ''); } catch { /* ignore */ }
-  return token || '';
+  _inMemoryStaffToken = token || '';
+  return _inMemoryStaffToken;
 };
 
 export const getBranches = () => apiFetch(`${API}/branches`);
@@ -1106,13 +1107,11 @@ export const setActiveBranchId = (branchId) => {
   return val;
 };
 
-export const getActiveStaff = () => {
-  try { return JSON.parse(localStorage.getItem(ACTIVE_STAFF_KEY) || 'null'); } catch { return null; }
-};
+export const getActiveStaff = () => _inMemoryActiveStaff;
 export const setActiveStaff = (staff) => {
-  try { localStorage.setItem(ACTIVE_STAFF_KEY, JSON.stringify(staff || null)); } catch { /* ignore */ }
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(STAFF_CHANGED_EVENT, { detail: staff || null }));
-  return staff || null;
+  _inMemoryActiveStaff = staff || null;
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(STAFF_CHANGED_EVENT, { detail: _inMemoryActiveStaff }));
+  return _inMemoryActiveStaff;
 };
 
 export const getCustomerGroups = () => {

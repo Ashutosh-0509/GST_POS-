@@ -54,7 +54,7 @@ async function createWindow() {
     height: 840,
     minWidth: 1024,
     minHeight: 680,
-    title: 'Billbook Pro — GST Billing & POS',
+    title: 'JS Billbook — GST Billing & POS',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

@@ -347,6 +347,7 @@ body {
 
 .sidebar {
   width: 260px;
+  flex-shrink: 0;
   background: #0f172a;
   color: white;
   padding: 1.75rem 1.25rem;
@@ -1017,10 +1018,18 @@ html:not([data-theme="dark"]) .profile-switcher-item + .profile-switcher-details
 
 .main-content {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 2rem 2.5rem;
   display: flex;
   flex-direction: column;
+}
+
+@media (max-width: 1366px) and (min-width: 769px) {
+  .sidebar { width: 224px; padding: 1.25rem 0.9rem; }
+  .main-content { padding: 1.5rem 1.25rem; }
+  .settings-savebar { left: 224px; }
 }
 
 /* Sticky bars stop at the scroll area's padding, leaving a strip above them

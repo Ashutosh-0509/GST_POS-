@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import { Home, FileText, Settings, Plus, Users, Package, BarChart3, Wallet, RefreshCw, Receipt, BookOpen, Moon, Sun, Download, X, ShoppingCart, ChevronDown, Building2, Pencil, HelpCircle, Search, Command, Bell, Calculator, Menu, Heart, Banknote, Columns3 } from 'lucide-react';
-import { getAllProfilesWithHidden, saveProfile, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, runUpdateNow, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, hideCompaniesAgain, isOpenedHidden, getReportingPeriod, setReportingPeriod, REPORTING_PERIOD_CHANGED_EVENT, getClassicLayout, setClassicLayout, CLASSIC_LAYOUT_CHANGED_EVENT, getBranches, getActiveBranchId, setActiveBranchId, getActiveStaff, getStaffStatus, DATA_SAVED_EVENT } from './store';
+import { getAllProfilesWithHidden, saveProfile, getEnabledModules, getMenuOrder, getMenuHidden, getMenuDots, onMenuChanged, getAllBills, getAllProducts, getAllRecurring, getStockAlertSettings, getLockStatus, visibleProfiles, hasHiddenProfiles, openHiddenCompanies, hideCompaniesAgain, isOpenedHidden, getReportingPeriod, setReportingPeriod, REPORTING_PERIOD_CHANGED_EVENT, getClassicLayout, setClassicLayout, CLASSIC_LAYOUT_CHANGED_EVENT, getBranches, getActiveBranchId, setActiveBranchId, getActiveStaff, setActiveStaff, getStaffToken, setStaffToken, getStaffStatus, DATA_SAVED_EVENT } from './store';
 import { isModuleEnabled, localToday, DOCS_URL, trackedStock } from './utils';
 import { orderedMenu } from './utils/businessTypes';
 import SidebarMenu, { NavDot } from './components/SidebarMenu';
@@ -8,7 +8,6 @@ import MenuCustomise, { onOpenCustomiseMenu } from './components/MenuCustomise';
 import { hiddenItems } from './utils/menuGroups';
 import { findAttention, menuDots, rollupDot, readFiledMarks, readNewSeen, markNewSeen, NEW_IN } from './utils/attention';
 import { getPrintSettings } from './utils/printSettings';
-import { notifyUpdate, canAskToNotify, askToNotify } from './utils/updateNotice';
 // v1.10.4 — Route-level lazy loading. Prior App.jsx synchronously
 // imported all 12 views (~15k LOC combined), so a first-paint on
 // Dashboard downloaded and parsed GSTReturns (1952), InvoiceGenerator
@@ -26,11 +25,10 @@ import { notifyUpdate, canAskToNotify, askToNotify } from './utils/updateNotice'
 import Dashboard from './components/Dashboard';
 import InvoiceGenerator from './components/InvoiceGenerator';
 import ToastContainer, { toast } from './components/Toast';
-import UpdateOverlay from './components/UpdateOverlay';
-import { releaseNoteTitles } from './utils/changelog';
 import ErrorBoundary from './components/ErrorBoundary';
 import ConfirmModalContainer, { promptAction } from './components/ConfirmModal';
 import CompanyStartWizard from './components/CompanyStartWizard';
+import AuthGateScreen from './components/AuthGateScreen';
 import { WhatsNewAfterUpdate, SEEN_KEY as WHATS_NEW_SEEN_KEY } from './components/WhatsNewSlides';
 const SettingsView = lazy(() => import('./components/SettingsView'));
 // v1.10.86 - loaded on first Ctrl+K (it carries the How do I… list and the help index).
@@ -154,36 +152,9 @@ function App() {
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const profileMenuRef = useRef(null);
 
-  // Update notification state. Auto-checks GitHub on mount + every 6h.
-  // The user can dismiss a specific version (stored in localStorage) so the
-  // banner doesn't keep nagging once they've seen it. A NEW version released
-  // after that dismissal will re-show the banner.
-  const [updateInfo, setUpdateInfo] = useState(null);
-  const [showUpdateModal, setShowUpdateModal] = useState(false);
-  const [notifyAsked, setNotifyAsked] = useState(false);
-  const updateBannerVisible = updateInfo?.updateAvailable
-    && localStorage.getItem('freegstbill_dismissedUpdate') !== updateInfo.latest;
-
-  useEffect(() => {
-    let cancelled = false;
-    const check = async () => {
-      // The server also skips it when Offline mode is on, but it reads the
-      // copy in the data folder, which can lag behind this browser's.
-      if (isOfflineMode()) return;
-      try {
-        const res = await fetch('/api/check-update');
-        const data = await res.json();
-        if (!cancelled) setUpdateInfo(data);
-        // v1.10.84 - and a Windows notification, once per version (if allowed).
-        if (!cancelled && data?.updateAvailable && localStorage.getItem('freegstbill_dismissedUpdate') !== data.latest) notifyUpdate(data.latest);
-      } catch { /* offline — quietly skip */ }
-    };
-    // First check ~5 seconds after mount so it doesn't fight the initial load.
-    const initial = setTimeout(check, 5000);
-    // Then re-check every 6 hours while the app is open.
-    const interval = setInterval(check, 6 * 60 * 60 * 1000);
-    return () => { cancelled = true; clearTimeout(initial); clearInterval(interval); };
-  }, []);
+  // Updates are disabled for this build (no upstream GitHub checks).
+  const updateInfo = null;
+  const updateBannerVisible = false;
 
   // ---- Notification centre ----
   // Computed from server data on app boot + every 10 minutes; tucked under a
@@ -322,14 +293,48 @@ function App() {
   const [branches, setBranches] = useState([]);
   const [activeBranchId, setActiveBranchState] = useState(() => getActiveBranchId());
   const [activeStaff, setActiveStaffState] = useState(() => getActiveStaff());
+  const [staffToken, setStaffTokenState] = useState(() => getStaffToken());
+  const [authReady, setAuthReady] = useState(false);
+  const [needsOwnerSetup, setNeedsOwnerSetup] = useState(false);
   const [voucherTab, setVoucherTab] = useState('contra');
+
+  const refreshAuthStatus = () =>
+    getStaffStatus()
+      .then((st) => {
+        setNeedsOwnerSetup(!!st?.needsOwnerSetup);
+        setAuthReady(true);
+      })
+      .catch(() => setAuthReady(true));
 
   useEffect(() => {
     getBranches().then(b => setBranches(b || [])).catch(() => {});
-    getStaffStatus().then(st => {
-      if (st?.needsOwnerSetup) setShowCashierModal(true);
-    }).catch(() => {});
+    refreshAuthStatus();
   }, []);
+
+  // 5-minute idle auto-lock: clears in-memory session token & forces PIN re-entry
+  useEffect(() => {
+    if (!staffToken) return undefined;
+    const IDLE_MS = 5 * 60 * 1000;
+    let timer = null;
+    const lockNow = () => {
+      setStaffToken('');
+      setActiveStaff(null);
+      setStaffTokenState('');
+      setActiveStaffState(null);
+      toast('Session locked after 5 minutes of inactivity', 'info');
+    };
+    const bump = () => {
+      clearTimeout(timer);
+      timer = setTimeout(lockNow, IDLE_MS);
+    };
+    bump();
+    const events = ['mousemove', 'keydown', 'mousedown', 'touchstart'];
+    events.forEach((ev) => window.addEventListener(ev, bump, { passive: true }));
+    return () => {
+      clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, bump));
+    };
+  }, [staffToken]);
   const [reportingPeriod, setReportingPeriodState] = useState(() => getReportingPeriod());
   const [classicLayout, setClassicLayoutState] = useState(() => getClassicLayout());
 
@@ -354,28 +359,7 @@ function App() {
     setClassicLayoutState(next);
   };
 
-  // v1.10.69 - see runUpdateNow() in store.js for why this is no longer a link.
-  const [updating, setUpdating] = useState(false);
-  // v1.10.86 - the progress window (UpdateOverlay) shows the steps and any
-  // error; on success the page reloads on the new version by itself.
-  const handleUpdateNow = async () => {
-    setUpdating(true);
-    setShowUpdateModal(false);
-    const result = await runUpdateNow();
-    setUpdating(false);
-    if (result.hint) toast(result.error, 'info', 10000);
-  };
-
-  const dismissUpdate = () => {
-    if (updateInfo?.latest) {
-      localStorage.setItem('freegstbill_dismissedUpdate', updateInfo.latest);
-      // v1.10.6 — audit L10: was `setUpdateInfo(prev => prev ? { ...prev }
-      // : prev)` "to trigger re-render". No-op — `setShowUpdateModal(false)`
-      // below already re-renders, and `updateBannerVisible` reads
-      // localStorage every render so the new dismissal is picked up.
-    }
-    setShowUpdateModal(false);
-  };
+  // Updates disabled for this build.
 
   // Check if server is running — continuously monitors
   useEffect(() => {
@@ -677,7 +661,7 @@ function App() {
   const shownIds = [...navItems.map(i => i.id), ...bottomIds];
   const allDots = getMenuDots() ? menuDots(notifications, {
     live: isLive, autoFire: notifications.autoFire,
-    update: updateBannerVisible ? updateInfo.latest : null,
+    update: null,
     unseenNew: Object.keys(NEW_IN.items).filter(id => !newSeen.includes(id) && !menuHidden.includes(id)),
   }) : {};
   const dots = Object.fromEntries(Object.entries(allDots).filter(([id]) => shownIds.includes(id)));
@@ -703,12 +687,10 @@ function App() {
   // The window's title bar shows the page and the business, like a desktop
   // program ("Invoices - Dice Codes"), not the long search-engine title.
   const pageLabel = (NAV_EXTRAS[currentView] || menu.find(m => m.id === currentView))?.label;
-  const windowName = String(brand?.businessName || '').trim() || 'Free GST Billing';
-  // v1.10.84 - and says so when an update is waiting (the taskbar shows it too).
-  const updateNote = updateBannerVisible ? ` (update ${updateInfo.latest} available)` : '';
+  const windowName = String(brand?.businessName || '').trim() || 'JS Billbook';
   useEffect(() => {
-    document.title = (pageLabel ? `${pageLabel} - ${windowName}` : windowName) + updateNote;
-  }, [pageLabel, windowName, updateNote]);
+    document.title = pageLabel ? `${pageLabel} - ${windowName}` : windowName;
+  }, [pageLabel, windowName]);
   // v1.10.86 - a search box you can see (it opens the Ctrl+K quick search);
   // a search icon on a phone (CSS hides the words).
   const openPalette = () => setShowPalette(true);
@@ -912,9 +894,8 @@ function App() {
         background: darkMode ? '#0f172a' : '#f0f2f5', color: darkMode ? '#e2e8f0' : '#0f172a',
       }}>
         <img src="/icons/icon-192.png" alt="" width={72} height={72} onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-        <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 600 }}>Free GST Billing</h2>
+        <h2 style={{ margin: 0, fontSize: '1.5rem', fontWeight: 600 }}>JS Billbook</h2>
         <div className="server-down-waiting"><div className="server-down-spinner" /><span>Starting again…</span></div>
-        <p style={{ position: 'absolute', bottom: 28, margin: 0, fontSize: '0.8rem', color: darkMode ? '#94a3b8' : '#64748b' }}>by DiceCodes</p>
       </div>
     );
   }
@@ -943,11 +924,36 @@ function App() {
           onComplete={(p) => {
             if (p) setProfile(p);
             setShowWelcome(false);
+            refreshAuthStatus();
           }}
         />
-        {/* v1.10.86 - mounted (and blocked) during the welcome so a new install
-            marks this version's slides as seen: none right after setup. */}
         <WhatsNewAfterUpdate blocked />
+        <ToastContainer />
+        <ConfirmModalContainer />
+      </>
+    );
+  }
+
+  if (!authReady) {
+    return (
+      <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-muted)' }}>
+        Loading JS Billbook…
+      </div>
+    );
+  }
+
+  if (needsOwnerSetup || !staffToken) {
+    return (
+      <>
+        <AuthGateScreen
+          needsOwnerSetup={needsOwnerSetup}
+          businessName={profile?.businessName || ''}
+          onUnlocked={(staff, token) => {
+            setNeedsOwnerSetup(false);
+            setActiveStaffState(staff);
+            setStaffTokenState(token);
+          }}
+        />
         <ToastContainer />
         <ConfirmModalContainer />
       </>
@@ -968,7 +974,7 @@ function App() {
           {/* v1.10.86 - a dot when something inside the menu has one. */}
           <NavDot dot={anyDot} />
         </button>
-        <span className="mobile-topbar-title">GST Billing</span>
+        <span className="mobile-topbar-title">JS Billbook</span>
         <span className="mobile-topbar-business">{profile?.businessName || ''}</span>
         {searchBox}
         {topActions}
@@ -981,10 +987,8 @@ function App() {
               : ownBrand ? <span className="sidebar-logo-letter">{brand.businessName.trim().charAt(0).toUpperCase()}</span>
                 : <FileText size={22} />}
           </div>
-          {/* "by DiceCodes" always stays, under their name too. */}
           <div className="sidebar-brand-text">
-            <h2 className={`sidebar-title${ownBrand ? ' sidebar-title-own' : ''}`} title={ownBrand ? `${brand.businessName} - Free GST Billing` : undefined}>{ownBrand ? brand.businessName : 'GST Billing'}</h2>
-            <p className="sidebar-subtitle">by DiceCodes</p>
+            <h2 className={`sidebar-title${ownBrand ? ' sidebar-title-own' : ''}`} title={ownBrand ? `${brand.businessName} - JS Billbook` : undefined}>{ownBrand ? brand.businessName : 'JS Billbook'}</h2>
           </div>
           {/* Auto-hide as a ☰ button (was a text checkbox): pressed = the menu
               shrinks to icons and opens when pointed at. */}
@@ -994,11 +998,6 @@ function App() {
             onClick={(e) => { e.stopPropagation(); toggleSidebarAutoHide(!sidebarAutoHide); }}>
             <Menu size={18} />
           </button>
-        </div>
-        {/* v1.10.86 (maintainer) - the promise sits under the app name in the
-            menu, on every screen size (it was in the top bar). */}
-        <div className="sidebar-free-row">
-          <span className="topbar-free" title="Free forever: no paid version, no locked features, no ads, no tracking. Works on this computer, even offline.">Free forever</span>
         </div>
 
         <div className="profile-switcher" ref={profileMenuRef} style={{ position: 'relative' }}>
@@ -1061,33 +1060,6 @@ function App() {
           <SidebarMenu items={navItems.filter(i => !menuHidden.includes(i.id))} currentView={currentView} dots={dots}
             onPick={(item) => (item.onClick ? item.onClick() : setCurrentView(item.id))} />
           <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
-            {/* Update-available banner — only shows when GitHub has a newer version
-                AND the user hasn't already dismissed THIS specific version. New
-                releases re-show the banner. Click to view notes + update. */}
-            {updateBannerVisible && (
-              <button
-                className="nav-btn"
-                onClick={() => setShowUpdateModal(true)}
-                title={`v${updateInfo.latest} is available`}
-                style={{
-                  background: 'var(--info-bg)',
-                  borderColor: 'var(--info-border)',
-                  color: 'var(--info-text)',
-                  fontWeight: 600,
-                  position: 'relative',
-                }}
-              >
-                <Download size={18} />
-                <span style={{ flex: 1, textAlign: 'left' }}>
-                  Update to v{updateInfo.latest}
-                </span>
-                <span style={{
-                  width: 8, height: 8, borderRadius: '50%',
-                  background: '#f59e0b', boxShadow: '0 0 0 3px rgba(245,158,11,0.25)',
-                  flexShrink: 0,
-                }} />
-              </button>
-            )}
             {/* v1.10.83 - in the order chosen in Settings → Features; switched-off
                 ones are already left out of bottomIds. */}
             {bottomIds.filter(id => !menuHidden.includes(id)).map(id => ({
@@ -1237,7 +1209,7 @@ function App() {
         <BranchTransferModal activeStaff={activeStaff} onClose={() => setShowTransferModal(false)} />
       )}
       {showCashierModal && (
-        <CashierSwitchModal activeStaff={activeStaff} onSwitch={setActiveStaffState} onClose={() => setShowCashierModal(false)} />
+        <CashierSwitchModal activeStaff={activeStaff} onSwitch={(st) => { setActiveStaffState(st); setStaffTokenState(getStaffToken()); }} onClose={() => setShowCashierModal(false)} />
       )}
 
       {/* Update modal — release notes + Export-backup-first nudge + Update Now */}
@@ -1352,7 +1324,7 @@ function App() {
             navItems={navItems} topIds={topIds} updateInfo={updateInfo}
             onNewInvoice={handleNewInvoice} onEditInvoice={handleEditInvoice} onView={setCurrentView}
             onSettings={openSettingsSection} onDarkMode={() => setDarkMode(d => !d)}
-            onShortcuts={() => setShowShortcutsHelp(true)} onUpdate={() => setShowUpdateModal(true)} onOpenDocs={openDocs} />
+            onShortcuts={() => setShowShortcutsHelp(true)} onOpenDocs={openDocs} />
         </Suspense>
       )}
 
@@ -1387,103 +1359,8 @@ function App() {
         </div>
       )}
 
-      {showUpdateModal && updateInfo && (
-        <div className="modal-overlay" onClick={() => setShowUpdateModal(false)}>
-          <div className="modal-content" style={{ maxWidth: '640px' }} onClick={e => e.stopPropagation()}>
-            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.5rem' }}>
-              <div>
-                <h3 className="section-title" style={{ marginTop: 0, marginBottom: '0.25rem' }}>
-                  Update available — v{updateInfo.latest} <HelpButton title="Updating the app" doc="update#update-window" size={16} />
-                </h3>
-                <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: 0 }}>
-                  You're on v{updateInfo.current}
-                  {updateInfo.releasePublishedAt && ` · released ${new Date(updateInfo.releasePublishedAt).toLocaleDateString()}`}
-                </p>
-              </div>
-              <button className="icon-btn" onClick={() => setShowUpdateModal(false)} title="Close"><X size={18} /></button>
-            </div>
-
-            {/* Data-safety reassurance — explicit, prominent. Same .notice-info style
-                as the Data Management privacy card so users learn one visual pattern. */}
-            <div className="notice notice-info" style={{ marginBottom: '0.85rem' }}>
-              <span className="notice-icon">🔒</span>
-              <div>
-                <strong>Your data is safe.</strong> Updates only refresh the app code and dependencies — your <code>data/</code> folder (invoices, clients, products, settings) and <code>Saved Invoices/</code> PDF archive are <strong>never touched</strong>. The updater downloads this release from GitHub, backs up your data, puts the new version in place and restarts the app.
-              </div>
-            </div>
-
-            {/* Release notes */}
-            {/* v1.10.87 - the main points only, as plain text (the release page
-                was shown whole, with its ## and ** marks); the full notes are a
-                click away on GitHub. */}
-            <div className="surface-card" style={{ maxHeight: '320px', overflowY: 'auto', fontSize: '0.82rem', lineHeight: 1.55, marginBottom: '0.85rem' }}>
-              {releaseNoteTitles(updateInfo.releaseNotes).length > 0 ? (
-                <>
-                  <strong style={{ display: 'block', marginBottom: '0.35rem' }}>What&apos;s new in v{updateInfo.latest}</strong>
-                  <ul style={{ margin: 0, paddingLeft: '1.2rem' }}>
-                    {releaseNoteTitles(updateInfo.releaseNotes).map((t) => <li key={t} style={{ marginBottom: '0.2rem' }}>{t}</li>)}
-                  </ul>
-                  <a href={updateInfo.releaseUrl || 'https://github.com/IamRamgarhia/Free-GST-Billing-Software/releases/latest'} target="_blank" rel="noopener noreferrer"
-                    style={{ display: 'inline-block', marginTop: '0.5rem', color: 'var(--primary)' }}>Read the full notes on GitHub</a>
-                </>
-              ) : updateInfo.releaseNotes ? <div style={{ whiteSpace: 'pre-wrap' }}>{updateInfo.releaseNotes}</div> : (
-                <span style={{ color: 'var(--text-muted)' }}>
-                  No release notes available — see the full changelog at{' '}
-                  <a href={updateInfo.releaseUrl || 'https://github.com/IamRamgarhia/Free-GST-Billing-Software/releases'} target="_blank" rel="noopener noreferrer" style={{ color: 'var(--primary)' }}>GitHub Releases</a>.
-                </span>
-              )}
-            </div>
-
-            {/* Suggested pre-update step: export a backup */}
-            <div className="notice notice-warn" style={{ marginBottom: '1rem' }}>
-              <span className="notice-icon">💡</span>
-              <div>
-                <strong>Recommended:</strong> export a backup before updating, just in case. <button type="button" className="btn-link" onClick={() => { setShowUpdateModal(false); openSettingsSection('section-data'); }} style={{ background: 'none', border: 0, color: 'var(--primary)', textDecoration: 'underline', cursor: 'pointer', font: 'inherit', padding: 0 }}>Open Settings → Data &amp; Backups</button> and click <em>Export Backup…</em>.
-              </div>
-            </div>
-
-            <div className="flex gap-2 justify-end" style={{ flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-secondary" onClick={dismissUpdate}>
-                Skip this version
-              </button>
-              <button type="button" className="btn btn-secondary" onClick={() => setShowUpdateModal(false)}>
-                Remind me later
-              </button>
-              {updateInfo.releaseUrl && (
-                <a href={updateInfo.releaseUrl} target="_blank" rel="noopener noreferrer" className="btn btn-secondary" style={{ textDecoration: 'none' }}>
-                  View on GitHub
-                </a>
-              )}
-              {/* The .deb, AppImage, Docker and Mac app copies update by installing the new package (server.js updateHint). */}
-              {updateInfo.downloadUrl && (
-                <a href={updateInfo.downloadUrl} target="_blank" rel="noopener noreferrer" className="btn btn-primary" style={{ textDecoration: 'none' }}>
-                  <Download size={16} /> Download the new Mac app
-                </a>
-              )}
-              {!updateInfo.updateHint && (
-                <button type="button" className="btn btn-primary" disabled={updating} onClick={handleUpdateNow}>
-                  <Download size={16} /> {updating ? 'Updating…' : 'Update Now'}
-                </button>
-              )}
-            </div>
-            {!notifyAsked && canAskToNotify() && (
-              <p style={{ fontSize: '0.78rem', marginTop: '0.6rem', marginBottom: 0 }}>
-                <button type="button" className="btn-link" onClick={() => { setNotifyAsked(true); askToNotify(updateInfo.latest); }}
-                  style={{ background: 'none', border: 0, color: 'var(--primary)', textDecoration: 'underline', cursor: 'pointer', font: 'inherit', padding: 0 }}>
-                  Tell me with a Windows notification when the next update comes out
-                </button>
-              </p>
-            )}
-            <p style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: '0.6rem', marginBottom: 0 }}>
-              {updateInfo.updateHint || <><em>Update Now</em> backs up your data, then fetches the newest release. It takes about a minute — leave this window open; the app opens again on the new version by itself.</>}
-            </p>
-          </div>
-        </div>
-      )}
-
       <ToastContainer />
       <ConfirmModalContainer />
-      <UpdateOverlay />
     </div>
   );
 }

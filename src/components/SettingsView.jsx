@@ -1806,7 +1806,7 @@ export default function SettingsView({ onSaved }) {
       <div id="section-about" className="glass-panel p-6 mb-6" style={{ order: 9 }}>
         <h3 className="section-title" style={{ marginTop: 0 }}>About &amp; Licenses</h3>
         <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)', marginBottom: '0.75rem' }}>
-          Billbook Pro — Desktop GST Billing, Inventory &amp; Accounting (MIT License).
+          JS Billbook — Desktop GST Billing, Inventory &amp; Accounting (MIT License).
         </p>
         <pre style={{
           margin: '0 0 0.75rem',

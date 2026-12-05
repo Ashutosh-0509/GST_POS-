@@ -3005,65 +3005,9 @@ app.get('/api/changelog', (req, res) => {
   });
 });
 
-app.get('/api/check-update', async (req, res) => {
-  // v1.10.83 - Offline mode (Settings → Privacy & internet): no automatic
-  // check. ?now=1 is the Check for Updates button, which the user clicked.
-  if (readJSON(LOCAL_PREFS_PATH, {}).gst_offlineMode === '1' && req.query.now !== '1') {
-    res.json({ current: pkg.version, updateAvailable: false, offlineMode: true });
-    return;
-  }
-  try {
-    // Two parallel fetches: package.json (definitive version source) and the
-    // GitHub Releases API (for release notes). Both have a 4s timeout so a
-    // flaky network can't lock the UI.
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 4000);
-    const [pkgRes, relRes] = await Promise.all([
-      fetch('https://raw.githubusercontent.com/IamRamgarhia/Free-GST-Billing-Software/main/package.json', { signal: ctrl.signal }).catch(() => null),
-      fetch('https://api.github.com/repos/IamRamgarhia/Free-GST-Billing-Software/releases/latest', {
-        signal: ctrl.signal,
-        headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'FreeGSTBill-update-check' },
-      }).catch(() => null),
-    ]);
-    clearTimeout(t);
-
-    let releaseNotes = null;
-    let releaseUrl = null;
-    let releasePublishedAt = null;
-    let releaseTag = null;
-    if (relRes && relRes.ok) {
-      const rel = await relRes.json();
-      releaseNotes = rel.body || null;
-      releaseUrl = rel.html_url || null;
-      releasePublishedAt = rel.published_at || null;
-      releaseTag = rel.tag_name || null;
-    }
-
-    // #105: the updater installs the latest RELEASE, so its tag is the version
-    // on offer. main's package.json can be ahead of it (merged, not released
-    // yet) and then offered an update that re-installed the same version.
-    // package.json is only the fallback when the Releases API can't be read.
-    let latest = /^v?\d+\.\d+\.\d+$/.test(releaseTag || '') ? releaseTag.replace(/^v/, '') : null;
-    if (!latest) {
-      if (!pkgRes?.ok) throw new Error('GitHub fetch failed');
-      latest = (await pkgRes.json()).version;
-    }
-    const updateAvailable = compareSemver(latest, pkg.version) > 0;
-
-    res.json({
-      current: pkg.version,
-      latest,
-      updateAvailable,
-      releaseNotes,
-      releaseUrl,
-      releasePublishedAt,
-      releaseTag,
-      updateHint: updateHint(latest),
-      downloadUrl: UPDATE_DOWNLOAD_URL,
-    });
-  } catch {
-    res.json({ current: pkg.version, latest: null, updateAvailable: false, error: 'Could not check for updates' });
-  }
+app.get('/api/check-update', (req, res) => {
+  // Upstream GitHub update checks are disabled; updates only come from our own feed (disabled for now).
+  res.json({ current: pkg.version, latest: pkg.version, updateAvailable: false, disabled: true });
 });
 
 // ============================================================
@@ -3307,17 +3251,9 @@ async function updateWithSetup() {
     // whole update can be tried without publishing a release.
     fs.copyFileSync(path.join(INSTALL_TEST_ROOT, SETUP_NAME), exe);
   } else {
-    let asset;
-    try {
-      const rel = await fetch('https://api.github.com/repos/IamRamgarhia/Free-GST-Billing-Software/releases/latest', {
-        signal: AbortSignal.timeout(20000), headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'FreeGSTBill-updater' },
-      });
-      asset = rel.ok ? setupAssetFrom(await rel.json()) : null;
-    } catch {
-      throw new Error('GitHub could not be reached. Check the internet connection and try again.');
-    }
-    if (!asset) throw new Error(`The new version's Setup is not on GitHub yet. Try again later, or download ${SETUP_NAME} from the Releases page.`);
+    throw new Error('Auto-update feed is disabled for this build.');
     let res;
+    let asset = { url: '' };
     try { res = await fetchFromGitHub(asset.url, 15 * 60 * 1000); } catch (e) {
       throw new Error(e.message.startsWith('The download') ? e.message : 'The new version could not be downloaded. Check the internet connection and try again.');
     }

@@ -22,7 +22,7 @@ const inr = (n) => `₹${Number(n).toLocaleString('en-IN')}`;
 
 const SUPPORT_UPI_ID = 'princeramgarhiaa-1@okaxis';
 const UPI_NAME = 'DiceCodes';
-const REPO = 'https://github.com/IamRamgarhia/Free-GST-Billing-Software';
+const REPO = 'https://github.com/Ashutosh-0509/GST_POS-';
 const EMAIL = 'contact@dicecodes.com';
 const SITE = 'https://dicecodes.com';
 // v1.10.83 - ₹200 is the smallest suggested amount; "Any amount" (0) comes last.
@@ -86,7 +86,7 @@ export default function SupportView() {
       <PageHeader
         title="Support & About"
         help={{ title: 'Support & About', doc: 'support' }}
-        subtitle="Who makes Free GST Billing, and how you can help it grow"
+        subtitle="About JS Billbook, support & open-source licenses"
       />
 
       <div className="glass-panel" style={{ ...card, marginBottom: '1.25rem', display: 'flex', gap: '1rem', alignItems: 'flex-start' }}>
@@ -223,7 +223,7 @@ export default function SupportView() {
       <div id="licenses-section" className="glass-panel" style={card}>
         <h3 style={{ margin: '0 0 0.35rem', fontSize: '1rem' }}>About &amp; Open-Source Licenses</h3>
         <p style={{ margin: '0 0 0.75rem', fontSize: '0.82rem', color: 'var(--text-muted)' }}>
-          Billbook Pro is built on Free GST Billing Software (MIT License) with desktop, encrypted SQLite, and accounting extensions.
+          JS Billbook is built on Free GST Billing Software (MIT License) with desktop, encrypted SQLite, and accounting extensions.
         </p>
         <pre style={{
           margin: '0 0 0.85rem',

@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { Star, X } from 'lucide-react';
 
 const KEY = 'freegstbill_starBanner';
-const REPO = 'https://github.com/IamRamgarhia/Free-GST-Billing-Software';
+const REPO = 'https://github.com/Ashutosh-0509/GST_POS-';
 const DAY = 86400000;
 const FIRST_AFTER_DAYS = 3;
 const EVERY_DAYS = 30;
